@@ -166,9 +166,10 @@ export class App {
             <li>手札から最大5枚選んで<b>役を出す</b>とコインを獲得</li>
             <li>獲得コイン = (役の基礎 + カードの点数) × 倍率 × <b class="hot">FEVER</b></li>
             <li>ワンペア以上を<b>連続で出す</b>と FEVER が上昇。ハイカードでリセット</li>
-            <li>累計コインがノルマに届くとステージクリア → <b>アイテムを1つ獲得</b></li>
+            <li>各ステージ <b>限られたゲーム数 (4回)</b> 以内に累計コインをノルマまで届かせるとクリア → <b>アイテムを1つ獲得</b></li>
+            <li>アイテムスロットは <b>5つ</b>。満杯なら入れ替えかスキップ</li>
             <li>1手で複数ノルマを突破すると、その数だけアイテムを獲得</li>
-            <li>ハンドを使い切ってノルマ未達なら GAME OVER</li>
+            <li>ゲーム数を使い切ってノルマ未達なら GAME OVER</li>
             <li>PC: 1-9キーで選択 / Enterで出す / Dで捨てる</li>
           </ul>
         </details>
@@ -192,7 +193,7 @@ export class App {
   private async newRun(seed: number) {
     this.busy = true;
     this.el.overlay.innerHTML = '';
-    document.body.classList.remove('dead', 'on-title');
+    document.body.classList.remove('dead', 'on-title', 'last-game');
     this.game = new Game(seed);
     this.displayedCoins = 0;
     this.cardEls.clear();
@@ -239,7 +240,7 @@ export class App {
     const g = this.game;
     const b = document.createElement('div');
     b.className = 'stage-intro';
-    b.innerHTML = `<div class="si-stage">STAGE ${g.stage}</div><div class="si-quota">ノルマ 🪙 ${fmt(g.quota)}</div>`;
+    b.innerHTML = `<div class="si-stage">STAGE ${g.stage}</div><div class="si-quota">ノルマ 🪙 ${fmt(g.quota)}</div><div class="si-goal">あと ${fmt(g.quota - g.coins)} を <b>${g.handsLeft}ゲーム</b> 以内に!</div>`;
     this.el.overlay.appendChild(b);
     sfx.handReveal(Math.min(9, g.stage));
     await wait(1100);
@@ -296,8 +297,23 @@ export class App {
     this.renderHand(drawn);
     await wait(drawn.length * 60 + 200);
     this.resetBoard();
+    if (g.handsLeft === 1) await this.lastGameWarning();
     this.busy = false;
     this.updateControls();
+  }
+
+  /** ラスト1ゲームの緊張感演出 */
+  private async lastGameWarning() {
+    const g = this.game;
+    const b = document.createElement('div');
+    b.className = 'last-banner';
+    b.innerHTML = `<div class="lb-main">LAST GAME!</div><div class="lb-sub">あと 🪙 ${fmt(g.quota - g.coins)}</div>`;
+    this.el.overlay.appendChild(b);
+    sfx.heartbeat();
+    vibrate([30, 80, 30]);
+    shake(this.el.app, 6);
+    await wait(1000);
+    b.remove();
   }
 
   private async discardSelected() {
@@ -545,6 +561,7 @@ export class App {
     screen.className = 'screen pick-screen';
     screen.innerHTML = `
       <h2>アイテムを選べ${n > 1 ? ` <small>${k + 1} / ${n}</small>` : ''}</h2>
+      <div class="pick-slots">${this.slotsHtml()}</div>
       <div class="pick-cards">
         ${choices
           .map(
@@ -562,7 +579,9 @@ export class App {
           </button>`,
           )
           .join('')}
-      </div>`;
+      </div>
+      <p class="pick-hint">${g.slotsFull ? `⚠ スロット満杯 (${g.items.length}/${g.itemSlots}) — 選ぶと入れ替え` : `スロット ${g.items.length}/${g.itemSlots}`}</p>
+      <button class="btn btn-ghost" data-act="skip">スキップ</button>`;
     this.el.overlay.appendChild(screen);
     const cards = [...screen.querySelectorAll<HTMLButtonElement>('.item-card')];
 
@@ -591,27 +610,113 @@ export class App {
     });
 
     return new Promise((resolve) => {
-      screen.addEventListener('click', async (ev) => {
-        const card = (ev.target as HTMLElement).closest<HTMLButtonElement>('.item-card');
-        if (!card || card.disabled) return;
-        cards.forEach((c) => (c.disabled = true));
-        const def: ItemDef = choices[Number(card.dataset.i)];
-        cards.forEach((c) => c.classList.add(c === card ? 'chosen' : 'rejected'));
-        sfx.pick();
-        const p = center(card);
-        this.fx.stars(p.x, p.y, 30, '#ffd34d');
-        this.fx.ring(p.x, p.y, '#fff', 200);
-        g.acquire(def);
-        await wait(650);
-        this.renderItems(true);
-        this.renderHUD();
-        for (const m of g.messages.splice(0)) this.toast(m);
+      let locked = false;
+      const finish = async () => {
         screen.classList.add('out');
         await wait(250);
         screen.remove();
         resolve();
+      };
+      const take = async (card: HTMLButtonElement, def: ItemDef, replaceUid?: number) => {
+        locked = true;
+        cards.forEach((c) => {
+          c.disabled = true;
+          c.classList.add(c === card ? 'chosen' : 'rejected');
+        });
+        sfx.pick();
+        const p = center(card);
+        this.fx.stars(p.x, p.y, 30, '#ffd34d');
+        this.fx.ring(p.x, p.y, '#fff', 200);
+        if (replaceUid != null) {
+          const old = this.el.items.querySelector<HTMLElement>(`[data-uid="${replaceUid}"]`);
+          if (old) {
+            const q = center(old);
+            this.fx.sparks(q.x, q.y, 30, '#ff4d6d', 8);
+            old.classList.add('removed');
+          }
+        }
+        g.acquire(def, replaceUid);
+        await wait(650);
+        this.renderItems(true);
+        this.renderHUD();
+        for (const m of g.messages.splice(0)) this.toast(m);
+        await finish();
+      };
+
+      screen.addEventListener('click', async (ev) => {
+        if (locked) return;
+        const target = ev.target as HTMLElement;
+        if (target.closest('[data-act="skip"]')) {
+          locked = true;
+          sfx.deselect();
+          cards.forEach((c) => c.classList.add('rejected'));
+          await wait(300);
+          await finish();
+          return;
+        }
+        const card = target.closest<HTMLButtonElement>('.item-card');
+        if (!card || card.disabled) return;
+        const def: ItemDef = choices[Number(card.dataset.i)];
+        if (!g.slotsFull) return take(card, def);
+
+        // スロット満杯: 手放すアイテムを選ばせる
+        locked = true;
+        sfx.click();
+        const uid = await this.chooseReplacement(screen, def);
+        locked = false;
+        if (uid != null) await take(card, def, uid);
       });
     });
+  }
+
+  /** 入れ替えで手放すアイテムを選ぶパネル。キャンセルなら null */
+  private chooseReplacement(screen: HTMLElement, incoming: ItemDef): Promise<number | null> {
+    const g = this.game;
+    const panel = document.createElement('div');
+    panel.className = 'replace-panel';
+    panel.innerHTML = `
+      <div class="rp-box">
+        <h3>スロットが満杯!</h3>
+        <p><b>${incoming.icon} ${incoming.name}</b> と入れ替えるアイテムを選べ</p>
+        <div class="rp-list">
+          ${g.items
+            .map((inst) => {
+              const d = getItemDef(inst.defId);
+              return `<button class="rp-item rarity-${d.rarity}" data-uid="${inst.uid}">
+                <span class="rp-icon">${d.icon}</span>
+                <span class="rp-text"><b>${d.name}</b><small>${describeItem(d, inst)}</small></span>
+              </button>`;
+            })
+            .join('')}
+        </div>
+        <button class="btn btn-ghost" data-act="cancel">やめる</button>
+      </div>`;
+    screen.appendChild(panel);
+    return new Promise((resolve) => {
+      panel.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const t = ev.target as HTMLElement;
+        const item = t.closest<HTMLElement>('.rp-item');
+        if (item) {
+          panel.remove();
+          resolve(Number(item.dataset.uid));
+        } else if (t.closest('[data-act="cancel"]') || t === panel) {
+          sfx.deselect();
+          panel.remove();
+          resolve(null);
+        }
+      });
+    });
+  }
+
+  private slotsHtml(): string {
+    const g = this.game;
+    const filled = g.items.map((inst) => {
+      const d = getItemDef(inst.defId);
+      return `<div class="item rarity-${d.rarity}" data-uid="${inst.uid}">${d.icon}</div>`;
+    });
+    const empty = Array.from({ length: Math.max(0, g.itemSlots - g.items.length) }, () => '<div class="item empty"></div>');
+    return [...filled, ...empty].join('');
   }
 
   // ============================================================
@@ -621,6 +726,7 @@ export class App {
     const g = this.game;
     sfx.gameOver();
     vibrate([200, 100, 300]);
+    document.body.classList.remove('last-game');
     document.body.classList.add('dead');
     await wait(1400);
     const prev = this.loadBest();
@@ -691,9 +797,10 @@ export class App {
     const g = this.game;
     this.el.stage.textContent = String(g.stage);
     this.el.quota.textContent = fmt(g.quota);
-    this.el.hands.textContent = String(g.handsLeft);
+    this.el.hands.innerHTML = `${g.handsLeft}<small>/${g.modifiers.hands}</small>`;
     this.el.discards.textContent = String(g.discardsLeft);
     this.el.hands.parentElement!.classList.toggle('danger', g.handsLeft <= 1);
+    document.body.classList.toggle('last-game', g.handsLeft === 1 && g.coins < g.quota);
     this.el.fever.textContent = `×${g.fever.toFixed(2)}`;
     this.el.streak.textContent = g.streak > 0 ? `🔥${g.streak}` : '';
     const heat = g.streak >= 10 ? 3 : g.streak >= 6 ? 2 : g.streak >= 3 ? 1 : 0;
@@ -822,14 +929,8 @@ export class App {
   }
 
   private renderItems(animateNew = false) {
-    const g = this.game;
     const prev = new Set([...this.el.items.querySelectorAll<HTMLElement>('[data-uid]')].map((e) => e.dataset.uid));
-    this.el.items.innerHTML = g.items
-      .map((inst) => {
-        const d = getItemDef(inst.defId);
-        return `<div class="item rarity-${d.rarity}" data-uid="${inst.uid}">${d.icon}</div>`;
-      })
-      .join('') || '<div class="items-empty">ノルマを達成するとアイテムを獲得</div>';
+    this.el.items.innerHTML = this.slotsHtml();
     if (animateNew) {
       this.el.items.querySelectorAll<HTMLElement>('[data-uid]').forEach((e) => {
         if (!prev.has(e.dataset.uid)) {

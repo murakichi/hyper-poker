@@ -157,6 +157,11 @@ class Sfx {
     [0, 7, 12].forEach((s, i) => this.tone(st(784, s), 0.12, 'square', 0.08, { delay: i * 0.04 }));
   }
 
+  heartbeat() {
+    [0, 0.18, 0.7, 0.88].forEach((d, i) => this.tone(i % 2 ? 50 : 60, 0.16, 'sine', 0.6, { delay: d, slide: 35 }));
+    this.tone(880, 0.5, 'square', 0.04, { delay: 0.05, slide: 440 });
+  }
+
   gameOver() {
     [0, -1, -2, -3, -7, -12].forEach((s, i) => this.tone(st(330, s), 0.35, 'sawtooth', 0.08, { delay: i * 0.18 }));
     this.tone(60, 2, 'sine', 0.4, { slide: 30, delay: 0.9 });

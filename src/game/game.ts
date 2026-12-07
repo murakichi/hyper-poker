@@ -147,7 +147,17 @@ export class Game {
     return rollItemChoices(this.rng, this.items, CONFIG.itemChoices);
   }
 
-  acquire(def: ItemDef): ItemInstance {
+  get itemSlots(): number { return CONFIG.itemSlots; }
+  get slotsFull(): boolean { return this.items.length >= this.itemSlots; }
+
+  removeItem(uid: number) {
+    this.items = this.items.filter((i) => i.uid !== uid);
+  }
+
+  /** アイテムを取得。スロット満杯なら replaceUid のアイテムと入れ替える */
+  acquire(def: ItemDef, replaceUid?: number): ItemInstance {
+    if (replaceUid != null) this.removeItem(replaceUid);
+    if (this.slotsFull) throw new Error('item slots full');
     const inst: ItemInstance = { uid: this.nextUid++, defId: def.id, data: {} };
     this.items.push(inst);
     def.onAcquire?.(this, inst);
