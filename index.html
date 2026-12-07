@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0020" />
+    <meta name="description" content="役を作れ。コインを稼げ。ノルマは指数関数的に膨らんでいく。" />
+    <title>HYPER POKER</title>
+  </head>
+  <body>
+    <div class="bg"><div class="bg-sun"></div><div class="bg-grid"></div></div>
+    <canvas id="fx"></canvas>
+    <div id="app">
+      <header class="hud">
+        <div class="hud-row">
+          <div class="stage-badge">STAGE <b id="stage">1</b></div>
+          <div class="hud-btns">
+            <button id="btn-speed" class="icon-btn" title="演出速度">▶×1</button>
+            <button id="btn-mute" class="icon-btn" title="サウンド">🔊</button>
+            <button id="btn-share" class="icon-btn" title="シェア">📸</button>
+          </div>
+        </div>
+        <div class="coins-row"><span id="coin-ico" class="coin-ico"></span><span id="coins" class="coins">0</span></div>
+        <div id="quota-bar" class="quota-bar"><div id="quota-fill" class="quota-fill"></div></div>
+        <div class="quota-label"><span>ノルマ 🪙 <b id="quota">0</b></span><span id="quota-rest"></span></div>
+        <div class="counters">
+          <div class="counter"><small>ハンド</small><b id="hands">0</b></div>
+          <div class="counter"><small>捨て</small><b id="discards">0</b></div>
+          <div class="counter fever" id="fever-box"><small>FEVER <i id="streak"></i></small><b id="fever">×1.00</b></div>
+        </div>
+      </header>
+      <section id="items" class="items"></section>
+      <section class="board">
+        <div id="hand-name" class="hand-name dim">カードを選んで役を作れ</div>
+        <div class="formula">
+          <div id="base" class="num base">0</div>
+          <div class="times">×</div>
+          <div id="mult" class="num mult">0</div>
+          <div id="fever-x" class="fever-x"></div>
+        </div>
+        <div id="play-area" class="play-area"></div>
+        <div id="slam" class="slam"></div>
+      </section>
+      <section id="hand" class="hand"></section>
+      <footer class="controls">
+        <button id="btn-discard" class="btn btn-discard" disabled>捨てる</button>
+        <div class="sort">
+          <button id="sort-rank" class="on">数字</button>
+          <button id="sort-suit">スート</button>
+        </div>
+        <button id="btn-play" class="btn btn-play" disabled>役を出す</button>
+      </footer>
+    </div>
+    <div id="overlay"></div>
+    <div id="tooltip" class="tooltip"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
