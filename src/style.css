@@ -245,7 +245,7 @@ body.dead #app { filter: grayscale(1) brightness(.5); transition: filter 1.2s; }
 .btn-play.ready { animation: ready 1s ease-in-out infinite; }
 @keyframes ready { 50% { box-shadow: 0 4px 0 #6d0659, 0 0 32px rgba(255, 43, 214, .95); filter: brightness(1.15); } }
 .btn-discard { background: linear-gradient(#2fc5e6, #0a7894); box-shadow: 0 4px 0 #04384a; }
-.btn-x { background: #000; box-shadow: 0 4px 0 #333, 0 0 0 1px #555 inset; }
+.btn-x { display: grid; place-items: center; text-decoration: none; background: #000; box-shadow: 0 4px 0 #333, 0 0 0 1px #555 inset; }
 .btn-ghost { background: transparent; box-shadow: none; color: #ffffffaa; font-size: 14px; }
 .btn.big { font-size: 22px; padding: 16px 40px; }
 .sort { display: flex; flex-direction: column; gap: 4px; }

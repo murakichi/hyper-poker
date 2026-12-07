@@ -168,6 +168,9 @@ export async function openShareModal(root: HTMLElement, info: ShareInfo, toast: 
   const text = shareText(info);
   const pageUrl = location.protocol.startsWith('http') ? location.href.split('#')[0] : '';
   const canNative = !!navigator.canShare?.({ files: [file] });
+  const q = new URLSearchParams({ text });
+  if (pageUrl) q.set('url', pageUrl);
+  const intent = `https://x.com/intent/post?${q}`;
 
   const wrap = document.createElement('div');
   wrap.className = 'modal share-modal';
@@ -177,7 +180,7 @@ export async function openShareModal(root: HTMLElement, info: ShareInfo, toast: 
       <img class="share-preview" alt="share card" src="${url}">
       <div class="share-btns">
         ${canNative ? '<button class="btn btn-play" data-act="native">シェアする</button>' : ''}
-        <button class="btn btn-x" data-act="x">𝕏 にポスト</button>
+        <a class="btn btn-x" data-act="x" href="${intent}" target="_blank" rel="noopener">𝕏 にポスト</a>
         <button class="btn" data-act="copy">画像をコピー</button>
         <button class="btn" data-act="save">画像を保存</button>
       </div>
@@ -214,13 +217,10 @@ export async function openShareModal(root: HTMLElement, info: ShareInfo, toast: 
             await navigator.share({ files: [file], text, ...(pageUrl ? { url: pageUrl } : {}) });
           } catch { /* キャンセル */ }
           break;
-        case 'x': {
-          await copyImage();
-          const q = new URLSearchParams({ text });
-          if (pageUrl) q.set('url', pageUrl);
-          window.open(`https://x.com/intent/post?${q}`, '_blank', 'noopener');
+        case 'x':
+          // リンク遷移はブラウザに任せ、その間に画像をクリップボードへ (貼り付けて添付できるように)
+          void copyImage();
           break;
-        }
         case 'copy':
           await copyImage();
           break;
