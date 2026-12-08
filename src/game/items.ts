@@ -92,7 +92,7 @@ const STOCK_ITEMS: Omit<ItemDef, 'kind'>[] = [
   },
   {
     id: 'pairPro', name: 'ペア職人', icon: '👯', rarity: 'common',
-    desc: 'ペアを含む役で 配当 +1倍',
+    desc: 'ペアを含む役 (ツーペア以上) で 配当 +1倍',
     onScoreHand(ctx, inst) { if (containsPair(ctx.hand)) ctx.addMult(1, src(inst)); },
   },
   {
@@ -103,7 +103,7 @@ const STOCK_ITEMS: Omit<ItemDef, 'kind'>[] = [
   {
     id: 'insurance', name: '保険証券', icon: '🛟', rarity: 'common',
     desc: '負けても掛け金の 40% が戻る',
-    onScoreHand(ctx, inst) { if (ctx.mult === 0) ctx.addMult(0.4, src(inst)); },
+    onScoreHand(ctx, inst) { if (ctx.mult === 0) ctx.addMultAlways(0.4, src(inst)); },
   },
   // ---------- UNCOMMON ----------
   {
@@ -170,9 +170,10 @@ const STOCK_ITEMS: Omit<ItemDef, 'kind'>[] = [
 ];
 
 /** 即時消費アイテム。役ごと・スートごとの強化は自動生成 */
-const PAY_HANDS: HandType[] = HAND_TYPES.filter((t) => t !== 'HIGH_CARD');
+/** 強化対象はツーペア以上 (ワンペアは ×1 固定) */
+const PAY_HANDS: HandType[] = HAND_TYPES.filter((t) => HANDS[t].tier >= HANDS.TWO_PAIR.tier);
 const HAND_ICON: Partial<Record<HandType, string>> = {
-  PAIR: '2️⃣', TWO_PAIR: '👥', THREE: '3️⃣', STRAIGHT: '➡️', FLUSH: '🌊',
+  TWO_PAIR: '👥', THREE: '3️⃣', STRAIGHT: '➡️', FLUSH: '🌊',
   FULL_HOUSE: '🏠', FOUR: '4️⃣', STRAIGHT_FLUSH: '⚡', ROYAL_FLUSH: '👑',
 };
 const CONSUMABLES: Omit<ItemDef, 'kind'>[] = [
@@ -266,6 +267,10 @@ export function describeItem(def: ItemDef, inst?: ItemInstance): string {
 
 export function priceOf(def: ItemDef): number {
   return def.price ?? (def.kind === 'consume' ? CONFIG.consumablePrice : CONFIG.prices[def.rarity]);
+}
+
+export function sellValueOf(def: ItemDef): number {
+  return Math.max(1, Math.floor(priceOf(def) * CONFIG.sellRatio));
 }
 
 /** レアリティ重み付きで、重複しない n 個の候補を選ぶ */

@@ -1,7 +1,7 @@
 import { createDeck, SUITS, type Card, type Suit } from './cards';
 import { CONFIG, quotaFor, slotsAt } from './config';
 import { HAND_TYPES, HANDS, type HandType } from './hands';
-import { getItemDef, priceOf, rollItemChoices, type ItemDef, type ItemInstance, type Modifiers } from './items';
+import { getItemDef, priceOf, rollItemChoices, sellValueOf, type ItemDef, type ItemInstance, type Modifiers } from './items';
 import { Rng } from './rng';
 import { computeScore, type ScoreResult } from './scoring';
 
@@ -86,7 +86,10 @@ export class Game {
   log(msg: string) { this.messages.push(msg); }
 
   /** 役の現在の払い戻し倍率 */
-  payFor(type: HandType): number { return HANDS[type].pay * this.handMul[type]; }
+  /** 実効配当倍率。強化はツーペア以上のみ有効 (ワンペアは ×1 固定) */
+  payFor(type: HandType): number {
+    return HANDS[type].tier >= HANDS.TWO_PAIR.tier ? HANDS[type].pay * this.handMul[type] : HANDS[type].pay;
+  }
 
   /** ステージ開始。アイテム由来のコイン獲得を返す */
   startStage(): { uid: number; coins: number }[] {
@@ -246,16 +249,24 @@ export class Game {
   buy(index: number, replaceUid?: number): { inst: ItemInstance; refund: number } {
     const def = this.shop[index];
     if (!def || !this.canBuy(index, 'stock')) throw new Error('cannot buy');
-    let refund = 0;
-    if (replaceUid != null) {
-      const old = this.items.find((i) => i.uid === replaceUid);
-      if (old) refund = Math.floor(priceOf(getItemDef(old.defId)) / 2);
-      this.removeItem(replaceUid);
-    }
+    const refund = replaceUid != null ? this.sell(replaceUid) : 0;
     if (this.slotsFull) throw new Error('item slots full');
-    this.tickets += refund - priceOf(def);
+    this.tickets -= priceOf(def);
     this.shop[index] = null;
     return { inst: this.acquire(def), refund };
+  }
+
+  /** ベット中 (ゲームの外) なら売れる */
+  get canSell(): boolean { return this.phase === 'bet'; }
+
+  /** 所持アイテムを売ってチケットに換える。得たチケット数を返す */
+  sell(uid: number): number {
+    const inst = this.items.find((i) => i.uid === uid);
+    if (!inst || !this.canSell) return 0;
+    const value = sellValueOf(getItemDef(inst.defId));
+    this.removeItem(uid);
+    this.tickets += value;
+    return value;
   }
 
   removeItem(uid: number) {

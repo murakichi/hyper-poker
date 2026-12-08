@@ -51,8 +51,18 @@ export interface ScoreCtx {
   readonly base: number;
   readonly mult: number;
   addBase(n: number, src: StepSource): void;
+  /** 倍率アップが効く役か (ツーペア以上)。false のとき addMult / xMult は何もしない */
+  readonly boostable: boolean;
   addMult(n: number, src: StepSource): void;
   xMult(n: number, src: StepSource): void;
+  /** 救済用: 役に関係なく倍率を足す (保険など、負けの補填に限って使う) */
+  addMultAlways(n: number, src: StepSource): void;
+}
+
+/** 倍率アップ (アイテム・強化・FEVER) が効くのはツーペア以上。ワンペアは常に ×1 (掛け金が戻るだけ) */
+export const BOOST_MIN_TIER = HANDS.TWO_PAIR.tier;
+export function isBoostable(type: HandType): boolean {
+  return HANDS[type].tier >= BOOST_MIN_TIER;
 }
 
 export function computeScore(game: Game, cards: Card[], bet: number): ScoreResult {
@@ -60,7 +70,8 @@ export function computeScore(game: Game, cards: Card[], bet: number): ScoreResul
   const steps: ScoreStep[] = [];
   let base = bet;
   // 払い戻し倍率は即時消費アイテムで永続的に強化されている (game.handMul)
-  let mult = game.payFor(type);
+  const boostable = isBoostable(type);
+  let mult = boostable ? game.payFor(type) : HANDS[type].pay;
   steps.push({ src: { kind: 'hand' }, fx: 'hand', label: HANDS[type].name, base, mult });
 
   const ctx: ScoreCtx = {
@@ -71,18 +82,24 @@ export function computeScore(game: Game, cards: Card[], bet: number): ScoreResul
     bet,
     get base() { return base; },
     get mult() { return mult; },
+    boostable,
     addBase(n, src) {
       if (!n) return;
       base += n;
       steps.push({ src, fx: 'base', label: `+${Math.floor(n)}`, base, mult });
     },
     addMult(n, src) {
+      if (!n || !boostable) return;
+      mult += n;
+      steps.push({ src, fx: 'mult', label: `+${round2(n)} 倍`, base, mult });
+    },
+    addMultAlways(n, src) {
       if (!n) return;
       mult += n;
       steps.push({ src, fx: 'mult', label: `+${round2(n)} 倍`, base, mult });
     },
     xMult(n, src) {
-      if (n === 1) return;
+      if (n === 1 || !boostable) return;
       mult *= n;
       steps.push({ src, fx: 'xmult', label: `×${round2(n)}`, base, mult });
     },
@@ -94,7 +111,7 @@ export function computeScore(game: Game, cards: Card[], bet: number): ScoreResul
     for (const inst of game.items) getItemDef(inst.defId).onScoreCard?.(ctx, card, inst);
   }
   // 2. スート強化 (即時消費アイテムで積み上げた倍率)。役に含まれるスートごとに1回
-  if (mult > 0) {
+  if (boostable) {
     const suits = new Set<Suit>(scoring.map((c) => c.suit));
     for (const suit of suits) {
       const m = game.suitMul[suit];
@@ -109,16 +126,16 @@ export function computeScore(game: Game, cards: Card[], bet: number): ScoreResul
   for (const inst of game.items) getItemDef(inst.defId).onScoreHand?.(ctx, inst);
 
   // 3.5 「次のゲームの払い戻し ×2」などの一回限りのブースト
-  if (mult > 0 && game.nextPayMul !== 1) {
+  if (boostable && game.nextPayMul !== 1) {
     mult *= game.nextPayMul;
     steps.push({ src: { kind: 'buff' }, fx: 'xmult', label: `ブースト ×${round2(game.nextPayMul)}`, base, mult });
   }
 
-  // 4. フィーバー (役が成立した = ワンペア以上 で連勝継続。保険などの払い戻しでは継続しない)
+  // 4. フィーバー: ワンペア以上で連勝継続 (ノーペアでリセット)。倍率として効くのはツーペア以上
   const handWin = type !== 'HIGH_CARD';
   const feverBroken = !handWin && game.streak > 0;
   const newStreak = handWin ? game.streak + 1 : 0;
-  const fever = handWin ? 1 + newStreak * game.feverStep : 1;
+  const fever = boostable ? 1 + newStreak * game.feverStep : 1;
   const total = mult > 0 ? Math.floor(base * mult * fever) : 0;
   const win = total > 0;
   return { type, bet, scoring, steps, base, mult, fever, newStreak, feverBroken, win, total };

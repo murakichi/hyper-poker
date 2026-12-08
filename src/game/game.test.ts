@@ -1,3 +1,4 @@
+import { computeScore } from './scoring';
 import { describe, expect, it } from 'vitest';
 import { Game } from './game';
 import { CONFIG, slotsAt } from './config';
@@ -80,10 +81,10 @@ describe('consumables and save', () => {
     const g = new Game(7);
     g.startStage();
     g.tickets = 50;
-    g.shopConsumables = [getItemDef('boost_PAIR'), getItemDef('suit_H'), null];
+    g.shopConsumables = [getItemDef('boost_TWO_PAIR'), getItemDef('suit_H'), null];
     g.buyConsumable(0);
     g.buyConsumable(1);
-    expect(g.payFor('PAIR')).toBeCloseTo(1.1);
+    expect(g.payFor('TWO_PAIR')).toBeCloseTo(2.2);
     expect(g.suitMul.H).toBeCloseTo(1.05);
     expect(g.items).toHaveLength(0);
     expect(g.shopConsumables[0]).toBeNull();
@@ -129,5 +130,53 @@ describe('deal-rate and next-game consumables', () => {
     g.deal(10);
     g.settle();
     expect(g.nextPayMul).toBe(1);
+  });
+});
+
+describe('selling', () => {
+  it('sells for half price (min 1) only outside a game', () => {
+    const g = new Game(10);
+    g.startStage();
+    const rare = g.acquire(getItemDef('goldenX'));
+    const common = g.acquire(getItemDef('lucky7'));
+    expect(g.sell(rare.uid)).toBe(Math.floor(CONFIG.prices.rare / 2));
+    expect(g.items.map((i) => i.uid)).toEqual([common.uid]);
+    g.deal(1);
+    expect(g.sell(common.uid)).toBe(0);
+    expect(g.items).toHaveLength(1);
+  });
+});
+
+describe('boosts apply only to two pair or better', () => {
+  const C = (id: string, rank: number, suit: 'S' | 'H' | 'D' | 'C') => ({ id, rank, suit });
+  const setup = () => {
+    const g = new Game(3);
+    g.startStage();
+    g.items = [{ uid: 1, defId: 'goldenX', data: {} } as never, { uid: 2, defId: 'pairPro', data: {} } as never];
+    g.streak = 5;
+    g.nextPayMul = 2;
+    g.suitMul.H = 2;
+    g.handMul.PAIR = 3;
+    return g;
+  };
+  it('one pair pays exactly the bet but continues the streak', () => {
+    const g = setup();
+    const r = computeScore(g, [C('a', 5, 'H'), C('b', 5, 'S'), C('c', 9, 'D'), C('d', 12, 'C'), C('e', 2, 'H')] as never, 100);
+    expect(r.total).toBe(100);
+    expect(r.fever).toBe(1);
+    expect(r.newStreak).toBe(6);
+  });
+  it('two pair receives items, buffs and fever', () => {
+    const g = setup();
+    const r = computeScore(g, [C('a', 5, 'H'), C('b', 5, 'S'), C('c', 9, 'D'), C('d', 9, 'C'), C('e', 2, 'H')] as never, 100);
+    expect(r.total).toBeGreaterThan(200 * 2);
+    expect(r.fever).toBeGreaterThan(1);
+  });
+  it('insurance still refunds a no-pair loss', () => {
+    const g = new Game(3);
+    g.startStage();
+    g.items = [{ uid: 1, defId: 'insurance', data: {} } as never];
+    const r = computeScore(g, [C('a', 5, 'H'), C('b', 7, 'S'), C('c', 9, 'D'), C('d', 12, 'C'), C('e', 2, 'H')] as never, 100);
+    expect(r.total).toBe(40);
   });
 });

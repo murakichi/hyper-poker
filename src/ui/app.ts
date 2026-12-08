@@ -2,9 +2,10 @@ import { rankLabel, SUIT_SYMBOL, type Card } from '../game/cards';
 import { CONFIG } from '../game/config';
 import { Game, type ClearResult, type SaveData } from '../game/game';
 import { evaluateHand, HAND_TYPES, HANDS, nearMiss } from '../game/hands';
-import { describeItem, getItemDef, priceOf, RARITY_LABEL, type ItemDef } from '../game/items';
+import { describeItem, getItemDef, priceOf, RARITY_LABEL, sellValueOf, type ItemDef } from '../game/items';
 import { parseSeed, randomSeed, seedToString } from '../game/rng';
 import type { ScoreResult, StepSource } from '../game/scoring';
+import { isBoostable } from '../game/scoring';
 import { fmt, fmtMult } from '../format';
 import { sfx } from '../fx/audio';
 import { center, flash, floatText, pop, settings, shake, tween, vibrate, wait } from '../fx/effects';
@@ -122,7 +123,13 @@ export class App {
     });
     e.items.addEventListener('pointerover', (ev) => this.showItemTip(ev.target as HTMLElement));
     e.items.addEventListener('pointerout', () => this.hideTip());
-    e.items.addEventListener('click', (ev) => this.showItemTip(ev.target as HTMLElement));
+    e.items.addEventListener('click', (ev) => {
+      const itemEl = (ev.target as HTMLElement).closest<HTMLElement>('[data-uid]');
+      if (!itemEl) return;
+      this.hideTip();
+      if (this.busy || this.game.phase !== 'bet') return this.showItemTip(itemEl);
+      void this.openItemDetail(Number(itemEl.dataset.uid), this.el.overlay);
+    });
     // キーボード: 1-5 HOLD / Enter・Space 決定 / S ショップ・勝負 / ↑↓ 掛け金
     addEventListener('keydown', (ev) => {
       if (!this.game || this.busy || this.el.overlay.childElementCount) return;
@@ -222,7 +229,8 @@ export class App {
             <li><b>掛け金</b>を決めて DEAL → 5枚配られる</li>
             <li>残したいカードをタップして <b>HOLD</b> → DRAW で残りを1回だけ交換</li>
             <li>完成した役の<b>配当倍率 × 掛け金</b>が払い戻される (ワンペアは掛け金が戻るだけ)</li>
-            <li>役を<b>連続で作る</b>と FEVER で配当アップ。ハイカードでリセット</li>
+            <li>アイテム・強化・FEVER の<b>倍率アップはツーペア以上</b>にだけ効く</li>
+            <li>ワンペア以上を<b>連続で作る</b>と FEVER が溜まる (ノーペアでリセット)</li>
             <li>各ステージ <b>${CONFIG.gamesPerStage}ゲーム以内</b>に所持コインをノルマまで増やせばクリア</li>
             <li>1ゲームごと・ステージクリアごとに <b>🎫チケット</b>。ショップでアイテムを買える</li>
             <li>アイテムは<b>ストック型</b> (スロット${CONFIG.itemSlots}枠・ステージ${CONFIG.slotMilestones.join('/')}で増加) と<b>即時消費型</b></li>
@@ -967,6 +975,13 @@ export class App {
           render();
           return;
         }
+        const owned = t.closest<HTMLElement>('.pick-slots [data-uid]');
+        if (owned) {
+          locked = true;
+          if (await this.openItemDetail(Number(owned.dataset.uid), screen)) render();
+          locked = false;
+          return;
+        }
         const card = t.closest<HTMLElement>('.item-card[data-row]');
         if (!card || !card.classList.contains('revealed')) return;
         const row = card.dataset.row as 'stock' | 'consume';
@@ -1033,7 +1048,7 @@ export class App {
               const d = getItemDef(inst.defId);
               return `<button class="rp-item rarity-${d.rarity}" data-uid="${inst.uid}">
                 <span class="rp-icon">${d.icon}</span>
-                <span class="rp-text"><b>${d.name} <em>+${Math.floor(priceOf(d) / 2)}🎫</em></b><small>${describeItem(d, inst)}</small></span>
+                <span class="rp-text"><b>${d.name} <em>+${sellValueOf(d)}🎫</em></b><small>${describeItem(d, inst)}</small></span>
               </button>`;
             })
             .join('')}
@@ -1053,6 +1068,59 @@ export class App {
           sfx.deselect();
           panel.remove();
           resolve(null);
+        }
+      });
+    });
+  }
+
+  /** 所持アイテムの詳細。売却できる。売ったら true */
+  private openItemDetail(uid: number, parent: HTMLElement): Promise<boolean> {
+    const g = this.game;
+    const inst = g.items.find((i) => i.uid === uid);
+    if (!inst) return Promise.resolve(false);
+    const d = getItemDef(inst.defId);
+    const value = sellValueOf(d);
+    sfx.click();
+    const panel = document.createElement('div');
+    panel.className = 'replace-panel item-detail';
+    panel.innerHTML = `
+      <div class="rp-box rarity-${d.rarity}">
+        <div class="id-icon">${d.icon}</div>
+        <div class="id-rarity">${RARITY_LABEL[d.rarity]}</div>
+        <h3>${d.name}</h3>
+        <p>${describeItem(d, inst)}</p>
+        <button class="btn btn-sell" data-act="sell" ${g.canSell ? '' : 'disabled'}>売る <b>+${value} 🎫</b></button>
+        <button class="btn btn-ghost" data-act="cancel">閉じる</button>
+      </div>`;
+    parent.appendChild(panel);
+    return new Promise((resolve) => {
+      panel.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        const t = ev.target as HTMLElement;
+        const act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
+        if (act === 'sell') {
+          const itemEl = this.el.items.querySelector<HTMLElement>(`[data-uid="${uid}"]`);
+          const got = g.sell(uid);
+          if (!got) return sfx.deny();
+          this.save();
+          sfx.ticket();
+          sfx.discard();
+          if (itemEl) {
+            const p = center(itemEl);
+            itemEl.classList.add('removed');
+            this.fx.sparks(p.x, p.y, 24, '#7cff6b', 7);
+          }
+          const tp = center(this.el.tickets);
+          floatText(tp.x, tp.y - 10, `+${got} 🎫`, 'fx-ticket');
+          panel.remove();
+          await wait(450);
+          this.renderItems();
+          this.renderHUD();
+          this.renderBet();
+          resolve(true);
+        } else if (act === 'cancel' || t === panel) {
+          panel.remove();
+          resolve(false);
         }
       });
     });
@@ -1209,9 +1277,11 @@ export class App {
     const g = this.game;
     this.el.paytable.innerHTML = PAY_HANDS.map((t) => {
       const pay = g.payFor(t);
-      const boosted = g.handMul[t] > 1.0001;
-      const cls = [t === highlight ? 'on' : '', t === highlight && win ? 'win' : '', boosted ? 'boosted' : ''].join(' ');
-      return `<div class="pt-row ${cls}" data-type="${t}"><span>${SHORT_NAME[t] ?? HANDS[t].name}</span><b>×${fmtMult(Math.round(pay * 100) / 100)}</b></div>`;
+      const fixed = !isBoostable(t);
+      const boosted = !fixed && g.handMul[t] > 1.0001;
+      const cls = [t === highlight ? 'on' : '', t === highlight && win ? 'win' : '', boosted ? 'boosted' : '', fixed ? 'fixed' : ''].join(' ');
+      const title = fixed ? ' title="ワンペアは掛け金が戻るだけ。アイテム・強化・FEVER は効きません"' : '';
+      return `<div class="pt-row ${cls}" data-type="${t}"${title}><span>${SHORT_NAME[t] ?? HANDS[t].name}</span><b>×${fmtMult(Math.round(pay * 100) / 100)}${fixed ? '<i>固定</i>' : ''}</b></div>`;
     }).join('');
   }
 

@@ -36,6 +36,8 @@ export const CONFIG = {
   shopSize: 3,
   shopConsumables: 3,
   rerollCost: 1,
+  /** 売却・下取り価格 = 購入価格 × sellRatio (切り捨て、最低1) */
+  sellRatio: 0.5,
   prices: { common: 3, uncommon: 5, rare: 8, legendary: 12 },
   /** 即時消費アイテムの価格 (定義側で price を指定したものはそちら優先) */
   consumablePrice: 2,
