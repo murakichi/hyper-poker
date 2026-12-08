@@ -15,36 +15,26 @@ export type HandType =
 export interface HandInfo {
   name: string;
   en: string;
-  base: number;
-  mult: number;
-  /** レベルアップ1回ごとの上昇量 */
-  lvBase: number;
-  lvMult: number;
+  /** 配当倍率 (掛け金 × pay が払い戻される。0 = 負け, 1 = 引き分け) */
+  pay: number;
   /** 0=最弱。演出の強さにも使う */
   tier: number;
 }
 
 export const HANDS: Record<HandType, HandInfo> = {
-  HIGH_CARD:      { name: 'ハイカード',       en: 'HIGH CARD',      base: 10,  mult: 1,  lvBase: 10, lvMult: 1, tier: 0 },
-  PAIR:           { name: 'ワンペア',         en: 'ONE PAIR',       base: 20,  mult: 2,  lvBase: 15, lvMult: 1, tier: 1 },
-  TWO_PAIR:       { name: 'ツーペア',         en: 'TWO PAIR',       base: 35,  mult: 2,  lvBase: 20, lvMult: 1, tier: 2 },
-  THREE:          { name: 'スリーカード',     en: 'THREE OF A KIND', base: 50, mult: 3,  lvBase: 25, lvMult: 2, tier: 3 },
-  STRAIGHT:       { name: 'ストレート',       en: 'STRAIGHT',       base: 60,  mult: 4,  lvBase: 30, lvMult: 2, tier: 4 },
-  FLUSH:          { name: 'フラッシュ',       en: 'FLUSH',          base: 70,  mult: 4,  lvBase: 25, lvMult: 2, tier: 5 },
-  FULL_HOUSE:     { name: 'フルハウス',       en: 'FULL HOUSE',     base: 80,  mult: 5,  lvBase: 30, lvMult: 2, tier: 6 },
-  FOUR:           { name: 'フォーカード',     en: 'FOUR OF A KIND', base: 120, mult: 7,  lvBase: 40, lvMult: 3, tier: 7 },
-  STRAIGHT_FLUSH: { name: 'ストレートフラッシュ', en: 'STRAIGHT FLUSH', base: 200, mult: 10, lvBase: 50, lvMult: 4, tier: 8 },
-  ROYAL_FLUSH:    { name: 'ロイヤルフラッシュ', en: 'ROYAL FLUSH',  base: 300, mult: 20, lvBase: 80, lvMult: 6, tier: 9 },
+  HIGH_CARD:      { name: 'ハイカード',          en: 'HIGH CARD',       pay: 0,   tier: 0 },
+  PAIR:           { name: 'ワンペア',            en: 'ONE PAIR',        pay: 1, tier: 1 },
+  TWO_PAIR:       { name: 'ツーペア',            en: 'TWO PAIR',        pay: 2,   tier: 2 },
+  THREE:          { name: 'スリーカード',        en: 'THREE OF A KIND', pay: 3,   tier: 3 },
+  STRAIGHT:       { name: 'ストレート',          en: 'STRAIGHT',        pay: 5,   tier: 4 },
+  FLUSH:          { name: 'フラッシュ',          en: 'FLUSH',           pay: 7,   tier: 5 },
+  FULL_HOUSE:     { name: 'フルハウス',          en: 'FULL HOUSE',      pay: 10,   tier: 6 },
+  FOUR:           { name: 'フォーカード',        en: 'FOUR OF A KIND',  pay: 30,  tier: 7 },
+  STRAIGHT_FLUSH: { name: 'ストレートフラッシュ', en: 'STRAIGHT FLUSH',  pay: 60,  tier: 8 },
+  ROYAL_FLUSH:    { name: 'ロイヤルフラッシュ',  en: 'ROYAL FLUSH',     pay: 250,  tier: 9 },
 };
 
 export const HAND_TYPES = Object.keys(HANDS) as HandType[];
-
-export function handBase(type: HandType, level: number): number {
-  return HANDS[type].base + HANDS[type].lvBase * (level - 1);
-}
-export function handMult(type: HandType, level: number): number {
-  return HANDS[type].mult + HANDS[type].lvMult * (level - 1);
-}
 
 /** 「ペアを含む」役か (アイテム判定用) */
 export function containsPair(t: HandType): boolean {
@@ -93,4 +83,20 @@ export function evaluateHand(cards: Card[]): Evaluated {
   }
   if (groups[0].length === 2) return { type: 'PAIR', scoring: groups[0] };
   return { type: 'HIGH_CARD', scoring: [groups[0][0]] };
+}
+
+/** 負けたときの「惜しい!」判定 (あと1枚でフラッシュ/ストレート) */
+export function nearMiss(cards: Card[]): string | null {
+  if (cards.length !== 5) return null;
+  const suitCount = new Map<string, number>();
+  for (const c of cards) suitCount.set(c.suit, (suitCount.get(c.suit) ?? 0) + 1);
+  if ([...suitCount.values()].some((n) => n === 4)) return 'あと1枚でフラッシュ!';
+  const ranks = new Set(cards.map((c) => c.rank));
+  if (ranks.has(14)) ranks.add(1);
+  for (let lo = 1; lo <= 10; lo++) {
+    let hit = 0;
+    for (let r = lo; r < lo + 5; r++) if (ranks.has(r)) hit++;
+    if (hit === 4) return 'あと1枚でストレート!';
+  }
+  return null;
 }

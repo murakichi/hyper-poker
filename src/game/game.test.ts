@@ -1,33 +1,133 @@
 import { describe, expect, it } from 'vitest';
 import { Game } from './game';
-import { CONFIG } from './config';
+import { CONFIG, slotsAt } from './config';
 import { getItemDef } from './items';
 
-describe('item slots', () => {
-  it('caps at itemSlots and replaces on request', () => {
+describe('five card draw flow', () => {
+  it('deal takes the bet, draw keeps held cards in place, settle pays and gives a ticket', () => {
     const g = new Game(1);
-    const def = getItemDef('lucky7');
-    for (let i = 0; i < CONFIG.itemSlots; i++) g.acquire(def);
-    expect(g.slotsFull).toBe(true);
-    expect(() => g.acquire(def)).toThrow();
-    const first = g.items[0].uid;
-    g.acquire(getItemDef('goldenX'), first);
-    expect(g.items).toHaveLength(CONFIG.itemSlots);
-    expect(g.items.some((i) => i.uid === first)).toBe(false);
-    expect(g.items.at(-1)!.defId).toBe('goldenX');
+    g.startStage();
+    const start = g.coins;
+    const hand = g.deal(30);
+    expect(g.coins).toBe(start - 30);
+    expect(hand).toHaveLength(5);
+    const held = [hand[0].id, hand[2].id];
+    const replaced = g.draw(held);
+    expect(replaced.map((r) => r.index)).toEqual([1, 3, 4]);
+    expect(g.hand[0].id).toBe(hand[0].id);
+    expect(g.hand[2].id).toBe(hand[2].id);
+    const { result, tickets } = g.settle();
+    expect(g.coins).toBe(start - 30 + result.total);
+    expect(tickets).toBe(CONFIG.ticketsPerGame);
+    expect(g.gamesLeft).toBe(CONFIG.gamesPerStage - 1);
   });
 
-  it('game over only when games run out below quota', () => {
+  it('cannot bet more than owned', () => {
     const g = new Game(2);
     g.startStage();
-    g.draw();
-    for (let i = 0; i < CONFIG.handsPerStage; i++) {
-      expect(g.isOver).toBe(false);
-      g.coins = 0;
-      g.play([g.hand[0].id]);
-      g.coins = 0;
-      g.draw();
-    }
+    expect(g.canDeal(g.coins + 1)).toBe(false);
+    expect(g.canDeal(g.coins)).toBe(true);
+  });
+
+  it('game over when games run out or bankrupt below quota', () => {
+    const g = new Game(3);
+    g.startStage();
+    g.gamesLeft = 0;
     expect(g.isOver).toBe(true);
+    const h = new Game(4);
+    h.startStage();
+    h.coins = 0;
+    expect(h.isOver).toBe(true);
+  });
+
+  it('clear gives tickets for clear and unused games', () => {
+    const g = new Game(5);
+    g.startStage();
+    g.gamesLeft = 2;
+    g.coins = g.quota;
+    const r = g.advanceClearedStages();
+    expect(r.stages).toBe(1);
+    expect(g.tickets).toBe(CONFIG.ticketsPerClear + 2 * CONFIG.ticketsPerUnusedGame);
+  });
+});
+
+describe('shop and slots', () => {
+  it('buys with tickets and replaces when full with half refund', () => {
+    const g = new Game(6);
+    g.startStage();
+    for (let i = 0; i < g.itemSlots; i++) g.acquire(getItemDef('lucky7'));
+    g.tickets = 100;
+    g.shop = [getItemDef('goldenX'), null, null];
+    expect(() => g.buy(0)).toThrow();
+    const first = g.items[0].uid;
+    const { refund } = g.buy(0, first);
+    expect(refund).toBe(Math.floor(CONFIG.prices.common / 2));
+    expect(g.tickets).toBe(100 - CONFIG.prices.rare + refund);
+    expect(g.items.at(-1)!.defId).toBe('goldenX');
+    expect(g.shop[0]).toBeNull();
+  });
+
+  it('slots grow at stage 10 and 20', () => {
+    expect(slotsAt(1)).toBe(5);
+    expect(slotsAt(9)).toBe(5);
+    expect(slotsAt(10)).toBe(6);
+    expect(slotsAt(20)).toBe(7);
+  });
+});
+
+describe('consumables and save', () => {
+  it('hand payout x1.1 and suit x1.05 consumables apply on purchase', () => {
+    const g = new Game(7);
+    g.startStage();
+    g.tickets = 50;
+    g.shopConsumables = [getItemDef('boost_PAIR'), getItemDef('suit_H'), null];
+    g.buyConsumable(0);
+    g.buyConsumable(1);
+    expect(g.payFor('PAIR')).toBeCloseTo(1.1);
+    expect(g.suitMul.H).toBeCloseTo(1.05);
+    expect(g.items).toHaveLength(0);
+    expect(g.shopConsumables[0]).toBeNull();
+  });
+
+  it('round-trips through JSON including RNG state', () => {
+    const g = new Game(8);
+    g.startStage();
+    g.deal(20);
+    g.handMul.FLUSH = 1.21;
+    const copy = Game.fromJSON(JSON.parse(JSON.stringify(g.toJSON())));
+    expect(copy.hand).toEqual(g.hand);
+    expect(copy.coins).toBe(g.coins);
+    expect(copy.payFor('FLUSH')).toBeCloseTo(g.payFor('FLUSH'));
+    // 同じ乱数状態 → 同じドロー結果 (リロードで引き直しはできない)
+    expect(copy.draw([]).map((r) => r.card.id)).toEqual(g.draw([]).map((r) => r.card.id));
+  });
+});
+
+describe('deal-rate and next-game consumables', () => {
+  it('suit magnet raises that suit\'s deal rate', () => {
+    const count = (bonus: number) => {
+      let hearts = 0;
+      for (let seed = 1; seed <= 400; seed++) {
+        const g = new Game(seed);
+        g.startStage();
+        g.suitBonus.H = bonus;
+        g.deal(1);
+        hearts += g.hand.filter((c) => c.suit === 'H').length;
+      }
+      return hearts / 2000;
+    };
+    expect(count(0)).toBeGreaterThan(0.2);
+    expect(count(0)).toBeLessThan(0.3);
+    expect(count(0.05)).toBeGreaterThan(0.28);
+    expect(count(0.25)).toBeGreaterThan(0.46);
+  });
+
+  it('double-up applies to the next game only', () => {
+    const g = new Game(9);
+    g.startStage();
+    g.nextPayMul = 2;
+    g.deal(10);
+    g.settle();
+    expect(g.nextPayMul).toBe(1);
   });
 });

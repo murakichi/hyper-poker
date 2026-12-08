@@ -1,15 +1,17 @@
-import { cardValue, type Card } from './cards';
-import { evaluateHand, handBase, handMult, HANDS, type HandType } from './hands';
+import type { Card } from './cards';
+import { evaluateHand, HANDS, type HandType } from './hands';
+import { SUIT_SYMBOL, type Suit } from './cards';
 import type { Game } from './game';
-import { getItemDef, type ItemInstance } from './items';
+import { getItemDef } from './items';
 
 /** 演出がどこを光らせるか */
 export type StepSource =
   | { kind: 'hand' }
   | { kind: 'card'; cardId: string }
-  | { kind: 'item'; uid: number };
+  | { kind: 'item'; uid: number }
+  | { kind: 'buff' };
 
-export type StepFx = 'hand' | 'base' | 'mult' | 'xmult';
+export type StepFx = 'hand' | 'card' | 'base' | 'mult' | 'xmult';
 
 /** 1ステップ適用後の状態スナップショット。UIはこれを順に再生するだけ */
 export interface ScoreStep {
@@ -22,7 +24,7 @@ export interface ScoreStep {
 
 export interface ScoreResult {
   type: HandType;
-  level: number;
+  bet: number;
   scoring: Card[];
   steps: ScoreStep[];
   base: number;
@@ -30,15 +32,22 @@ export interface ScoreResult {
   fever: number;
   newStreak: number;
   feverBroken: boolean;
+  win: boolean;
+  /** 払い戻し総額 (掛け金込み)。負けなら 0 */
   total: number;
 }
 
-/** アイテムのフックに渡されるコンテキスト */
+/**
+ * アイテムのフックに渡されるコンテキスト。
+ * 払い戻し = base (掛け金) × mult (配当倍率) × FEVER
+ * 掛け金はインフレしていくので、アイテムは基本 mult を触る (スケールしても腐らない)
+ */
 export interface ScoreCtx {
   game: Game;
   hand: HandType;
-  played: Card[];
+  cards: Card[];
   scoring: Card[];
+  bet: number;
   readonly base: number;
   readonly mult: number;
   addBase(n: number, src: StepSource): void;
@@ -46,30 +55,31 @@ export interface ScoreCtx {
   xMult(n: number, src: StepSource): void;
 }
 
-export function computeScore(game: Game, played: Card[]): ScoreResult {
-  const { type, scoring } = evaluateHand(played);
-  const level = game.handLevels[type];
+export function computeScore(game: Game, cards: Card[], bet: number): ScoreResult {
+  const { type, scoring } = evaluateHand(cards);
   const steps: ScoreStep[] = [];
-  let base = handBase(type, level);
-  let mult = handMult(type, level);
+  let base = bet;
+  // 払い戻し倍率は即時消費アイテムで永続的に強化されている (game.handMul)
+  let mult = game.payFor(type);
   steps.push({ src: { kind: 'hand' }, fx: 'hand', label: HANDS[type].name, base, mult });
 
   const ctx: ScoreCtx = {
     game,
     hand: type,
-    played,
+    cards,
     scoring,
+    bet,
     get base() { return base; },
     get mult() { return mult; },
     addBase(n, src) {
       if (!n) return;
       base += n;
-      steps.push({ src, fx: 'base', label: `+${n}`, base, mult });
+      steps.push({ src, fx: 'base', label: `+${Math.floor(n)}`, base, mult });
     },
     addMult(n, src) {
       if (!n) return;
       mult += n;
-      steps.push({ src, fx: 'mult', label: `+${n} 倍率`, base, mult });
+      steps.push({ src, fx: 'mult', label: `+${round2(n)} 倍`, base, mult });
     },
     xMult(n, src) {
       if (n === 1) return;
@@ -78,22 +88,40 @@ export function computeScore(game: Game, played: Card[]): ScoreResult {
     },
   };
 
-  const items: ItemInstance[] = game.items;
-  // 1. 得点カードを左から順に
+  // 1. 役を構成するカードを左から順に光らせ、カード単位のアイテム効果
   for (const card of scoring) {
-    ctx.addBase(cardValue(card), { kind: 'card', cardId: card.id });
-    for (const inst of items) getItemDef(inst.defId).onScoreCard?.(ctx, card, inst);
+    if (mult > 0 || type !== 'HIGH_CARD') steps.push({ src: { kind: 'card', cardId: card.id }, fx: 'card', label: '', base, mult });
+    for (const inst of game.items) getItemDef(inst.defId).onScoreCard?.(ctx, card, inst);
   }
-  // 2. アイテムの役全体への効果 (所持順)
-  for (const inst of items) getItemDef(inst.defId).onScoreHand?.(ctx, inst);
+  // 2. スート強化 (即時消費アイテムで積み上げた倍率)。役に含まれるスートごとに1回
+  if (mult > 0) {
+    const suits = new Set<Suit>(scoring.map((c) => c.suit));
+    for (const suit of suits) {
+      const m = game.suitMul[suit];
+      if (m !== 1) {
+        mult *= m;
+        steps.push({ src: { kind: 'buff' }, fx: 'xmult', label: `${SUIT_SYMBOL[suit]} ×${round2(m)}`, base, mult });
+      }
+    }
+  }
 
-  // 3. フィーバー (連続で役を出すほど上がる)
-  const feverBroken = type === 'HIGH_CARD' && game.streak > 0;
-  const newStreak = type === 'HIGH_CARD' ? 0 : game.streak + 1;
-  const fever = 1 + newStreak * game.feverStep;
+  // 3. 役全体へのアイテム効果 (所持順)
+  for (const inst of game.items) getItemDef(inst.defId).onScoreHand?.(ctx, inst);
 
-  const total = Math.floor(base * mult * fever);
-  return { type, level, scoring, steps, base, mult, fever, newStreak, feverBroken, total };
+  // 3.5 「次のゲームの払い戻し ×2」などの一回限りのブースト
+  if (mult > 0 && game.nextPayMul !== 1) {
+    mult *= game.nextPayMul;
+    steps.push({ src: { kind: 'buff' }, fx: 'xmult', label: `ブースト ×${round2(game.nextPayMul)}`, base, mult });
+  }
+
+  // 4. フィーバー (役が成立した = ワンペア以上 で連勝継続。保険などの払い戻しでは継続しない)
+  const handWin = type !== 'HIGH_CARD';
+  const feverBroken = !handWin && game.streak > 0;
+  const newStreak = handWin ? game.streak + 1 : 0;
+  const fever = handWin ? 1 + newStreak * game.feverStep : 1;
+  const total = mult > 0 ? Math.floor(base * mult * fever) : 0;
+  const win = total > 0;
+  return { type, bet, scoring, steps, base, mult, fever, newStreak, feverBroken, win, total };
 }
 
 function round2(n: number): number {

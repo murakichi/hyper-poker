@@ -4,6 +4,7 @@
  */
 const PENTA = [0, 2, 4, 7, 9];
 function scaleStep(i: number): number {
+  i = Math.max(0, Math.floor(i) || 0);
   return PENTA[i % 5] + 12 * Math.floor(i / 5);
 }
 const st = (base: number, semis: number) => base * Math.pow(2, semis / 12);
@@ -160,6 +161,30 @@ class Sfx {
   heartbeat() {
     [0, 0.18, 0.7, 0.88].forEach((d, i) => this.tone(i % 2 ? 50 : 60, 0.16, 'sine', 0.6, { delay: d, slide: 35 }));
     this.tone(880, 0.5, 'square', 0.04, { delay: 0.05, slide: 440 });
+  }
+
+  flip(i: number) {
+    this.noise(0.04, 0.2, 4000, { q: 3 });
+    this.tone(st(587, scaleStep(i)), 0.06, 'square', 0.07);
+  }
+  /** スクイーズ (最後の1枚をじらす) */
+  squeeze(i: number) { this.tone(st(220, i), 0.08, 'triangle', 0.12); this.noise(0.05, 0.1, 1200 + i * 200); }
+  lose() {
+    this.tone(196, 0.25, 'triangle', 0.12, { slide: 98 });
+    this.tone(147, 0.35, 'triangle', 0.1, { delay: 0.12, slide: 73 });
+  }
+  nearMiss() { [0, 4, 3].forEach((s, i) => this.tone(st(392, s), 0.14, 'square', 0.07, { delay: i * 0.09 })); }
+  ticket() { [0, 7, 12].forEach((s, i) => this.tone(st(988, s), 0.07, 'square', 0.06, { delay: i * 0.04 })); }
+  deny() { this.tone(110, 0.15, 'square', 0.1); this.tone(104, 0.15, 'square', 0.1, { delay: 0.08 }); }
+  bet(i: number) { this.tone(st(784, i % 12), 0.04, 'square', 0.05); this.noise(0.03, 0.1, 6000, { q: 4 }); }
+  allIn() {
+    for (let i = 0; i < 12; i++) this.noise(0.06, 0.15 + i * 0.02, 300, { delay: i * 0.06, type: 'lowpass' });
+    this.tone(55, 1.0, 'sawtooth', 0.15, { delay: 0.7, slide: 110 });
+    [0, 3, 7, 10].forEach((s) => this.tone(st(220, s), 0.6, 'sawtooth', 0.05, { delay: 0.75 }));
+  }
+  consume() {
+    [0, 4, 7, 12, 16].forEach((s, i) => this.tone(st(659, s), 0.12, 'triangle', 0.08, { delay: i * 0.035 }));
+    this.noise(0.3, 0.15, 7000, { slide: 2000 });
   }
 
   gameOver() {

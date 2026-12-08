@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Card, Suit } from './cards';
-import { evaluateHand } from './hands';
+import { evaluateHand, nearMiss } from './hands';
 import { fmt } from '../format';
 
 let i = 0;
@@ -38,6 +38,14 @@ describe('evaluateHand', () => {
   });
   it('4 cards never make straight/flush', () => {
     expect(ev('2H', '3H', '4H', '5H').type).toBe('HIGH_CARD');
+  });
+});
+
+describe('nearMiss', () => {
+  it('detects 4-flush and 4-straight', () => {
+    expect(nearMiss(['2H', '9H', '4H', 'JH', 'KS'].map(c))).toBe('あと1枚でフラッシュ!');
+    expect(nearMiss(['5S', '6H', '7D', '9S', 'KC'].map(c))).toBe('あと1枚でストレート!');
+    expect(nearMiss(['2S', '6H', '9D', 'JS', 'KC'].map(c))).toBeNull();
   });
 });
 

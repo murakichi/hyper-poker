@@ -1,9 +1,9 @@
 import { rankLabel, SUIT_SYMBOL, type Card } from '../game/cards';
 import { CONFIG } from '../game/config';
-import { Game } from '../game/game';
-import { evaluateHand, handBase, handMult, HANDS } from '../game/hands';
-import { describeItem, getItemDef, RARITY_LABEL, type ItemDef } from '../game/items';
-import { randomSeed, parseSeed, seedToString } from '../game/rng';
+import { Game, type ClearResult, type SaveData } from '../game/game';
+import { evaluateHand, HAND_TYPES, HANDS, nearMiss } from '../game/hands';
+import { describeItem, getItemDef, priceOf, RARITY_LABEL, type ItemDef } from '../game/items';
+import { parseSeed, randomSeed, seedToString } from '../game/rng';
 import type { ScoreResult, StepSource } from '../game/scoring';
 import { fmt, fmtMult } from '../format';
 import { sfx } from '../fx/audio';
@@ -15,15 +15,30 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 
 const TIER_WORDS = ['', 'NICE!', 'GREAT!!', 'AMAZING!!!', 'INSANE!!!!', 'GODLIKE!!!!!'];
 const FACE_GLYPH: Record<number, string> = { 11: '♞', 12: '♛', 13: '♚' };
+const PAY_HANDS = HAND_TYPES.filter((t) => t !== 'HIGH_CARD').reverse();
+/** 配当表用の短い役名 (スマホ幅で切れないように) */
+const SHORT_NAME: Partial<Record<string, string>> = { ROYAL_FLUSH: 'ロイヤル', STRAIGHT_FLUSH: 'ストフラ', FOUR: 'フォーカード', THREE: 'スリーカード' };
+const SAVE_KEY = 'hp.save.v1';
+const BEST_KEY = 'hp.best';
 
 interface BestRecord { stage: number; coins: number; date: string }
+
+/** 1, 2, 5, 10, 20, 50 … の「きりのいい」掛け金の段階 */
+function niceStep(v: number, dir: 1 | -1): number {
+  const exp = Math.floor(Math.log10(Math.max(1, v)));
+  const candidates: number[] = [];
+  for (let e = Math.max(0, exp - 1); e <= exp + 1; e++) for (const m of [1, 2, 5]) candidates.push(m * 10 ** e);
+  return dir > 0 ? candidates.find((c) => c > v) ?? v * 2 : [...candidates].reverse().find((c) => c < v) ?? 1;
+}
 
 export class App {
   private game!: Game;
   private busy = true;
-  private selected: string[] = [];
-  private cardEls = new Map<string, HTMLElement>();
+  private held = new Set<string>();
+  private slots: HTMLElement[] = [];
   private displayedCoins = 0;
+  /** ratio が数値なら「所持コインの◯%」で毎ゲーム自動追従、null なら固定額 */
+  private betMode: { ratio: number | null; value: number } = { ratio: CONFIG.defaultBetRatio, value: 0 };
   private fx: Particles;
 
   private el = {
@@ -35,32 +50,41 @@ export class App {
     quotaRest: $('quota-rest'),
     quotaFill: $('quota-fill'),
     quotaBar: $('quota-bar'),
-    hands: $('hands'),
-    discards: $('discards'),
+    games: $('games'),
+    tickets: $('tickets'),
     fever: $('fever'),
     feverBox: $('fever-box'),
     streak: $('streak'),
     items: $('items'),
+    paytable: $('paytable'),
     handName: $('hand-name'),
     base: $('base'),
     mult: $('mult'),
     feverX: $('fever-x'),
-    playArea: $('play-area'),
     slam: $('slam'),
     hand: $('hand'),
-    btnPlay: $<HTMLButtonElement>('btn-play'),
-    btnDiscard: $<HTMLButtonElement>('btn-discard'),
+    betPanel: $('bet-panel'),
+    bet: $('bet'),
+    betDown: $<HTMLButtonElement>('bet-down'),
+    betUp: $<HTMLButtonElement>('bet-up'),
+    btnMain: $<HTMLButtonElement>('btn-main'),
+    btnSub: $<HTMLButtonElement>('btn-sub'),
     btnSpeed: $<HTMLButtonElement>('btn-speed'),
     btnMute: $<HTMLButtonElement>('btn-mute'),
     btnShare: $<HTMLButtonElement>('btn-share'),
-    sortRank: $<HTMLButtonElement>('sort-rank'),
-    sortSuit: $<HTMLButtonElement>('sort-suit'),
     overlay: $('overlay'),
     tooltip: $('tooltip'),
   };
 
   constructor() {
     this.fx = new Particles($<HTMLCanvasElement>('fx'));
+    for (let i = 0; i < CONFIG.handSize; i++) {
+      const s = document.createElement('div');
+      s.className = 'slot';
+      s.dataset.i = String(i);
+      this.el.hand.appendChild(s);
+      this.slots.push(s);
+    }
     this.bindControls();
     this.refreshSettingButtons();
     this.showTitle();
@@ -72,13 +96,15 @@ export class App {
   private bindControls() {
     const e = this.el;
     document.addEventListener('pointerdown', () => sfx.unlock(), { capture: true });
-    e.btnPlay.addEventListener('click', () => void this.playSelected());
-    e.btnDiscard.addEventListener('click', () => void this.discardSelected());
-    e.sortRank.addEventListener('click', () => this.setSort('rank'));
-    e.sortSuit.addEventListener('click', () => this.setSort('suit'));
+    e.btnMain.addEventListener('click', () => void this.onMain());
+    e.btnSub.addEventListener('click', () => void this.onSub());
+    e.betDown.addEventListener('click', () => this.stepBet(-1));
+    e.betUp.addEventListener('click', () => this.stepBet(1));
+    e.betPanel.querySelectorAll<HTMLButtonElement>('[data-ratio]').forEach((b) =>
+      b.addEventListener('click', () => this.setBetRatio(Number(b.dataset.ratio))),
+    );
     e.btnSpeed.addEventListener('click', () => {
-      const next = settings.speed === 1 ? 2 : settings.speed === 2 ? 4 : 1;
-      settings.setSpeed(next);
+      settings.setSpeed(settings.speed === 1 ? 2 : settings.speed === 2 ? 4 : 1);
       sfx.click();
       this.refreshSettingButtons();
     });
@@ -91,21 +117,20 @@ export class App {
       if (this.game) void openShareModal(e.overlay, this.shareInfo(false, false), (m) => this.toast(m));
     });
     e.hand.addEventListener('click', (ev) => {
-      const card = (ev.target as HTMLElement).closest<HTMLElement>('.card');
-      if (card?.dataset.id) this.toggleSelect(card.dataset.id);
+      const slot = (ev.target as HTMLElement).closest<HTMLElement>('.slot');
+      if (slot) this.toggleHold(Number(slot.dataset.i));
     });
-    // アイテムの説明 (タップ/ホバー)
     e.items.addEventListener('pointerover', (ev) => this.showItemTip(ev.target as HTMLElement));
     e.items.addEventListener('pointerout', () => this.hideTip());
     e.items.addEventListener('click', (ev) => this.showItemTip(ev.target as HTMLElement));
-    // キーボード: 1-9 で選択, Enter で出す, D/Backspace で捨てる
+    // キーボード: 1-5 HOLD / Enter・Space 決定 / S ショップ・勝負 / ↑↓ 掛け金
     addEventListener('keydown', (ev) => {
       if (!this.game || this.busy || this.el.overlay.childElementCount) return;
-      if (/^[1-9]$/.test(ev.key)) {
-        const c = this.game.hand[Number(ev.key) - 1];
-        if (c) this.toggleSelect(c.id);
-      } else if (ev.key === 'Enter') void this.playSelected();
-      else if (ev.key === 'd' || ev.key === 'Backspace') void this.discardSelected();
+      if (/^[1-5]$/.test(ev.key)) this.toggleHold(Number(ev.key) - 1);
+      else if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); void this.onMain(); }
+      else if (ev.key === 's') void this.onSub();
+      else if (ev.key === 'ArrowUp') this.stepBet(1);
+      else if (ev.key === 'ArrowDown') this.stepBet(-1);
     });
   }
 
@@ -114,63 +139,96 @@ export class App {
     this.el.btnMute.textContent = sfx.muted ? '🔇' : '🔊';
   }
 
-  private setSort(mode: 'rank' | 'suit') {
-    if (!this.game || this.busy) return;
-    this.game.sortMode = mode;
-    this.game.sortHand();
-    sfx.click();
-    this.renderHand();
-    this.el.sortRank.classList.toggle('on', mode === 'rank');
-    this.el.sortSuit.classList.toggle('on', mode === 'suit');
+  private async onMain() {
+    if (this.busy || !this.game) return;
+    if (this.game.phase === 'bet') await this.deal();
+    else await this.drawCards();
   }
 
-  private toggleSelect(id: string) {
-    if (this.busy) return;
-    const el = this.cardEls.get(id);
-    if (!el) return;
-    const idx = this.selected.indexOf(id);
-    if (idx >= 0) {
-      this.selected.splice(idx, 1);
-      el.classList.remove('selected');
-      sfx.deselect();
+  private async onSub() {
+    if (this.busy || !this.game) return;
+    this.busy = true;
+    this.updateControls();
+    if (this.game.phase === 'bet') {
+      await this.openShop();
+      this.busy = false;
+      this.renderBet();
+      this.updateControls();
     } else {
-      if (this.selected.length >= CONFIG.maxSelect) {
-        pop(el, 1.08, 6);
-        return;
-      }
-      this.selected.push(id);
-      el.classList.add('selected');
-      sfx.select(this.selected.length - 1);
-      const p = center(el);
-      this.fx.sparks(p.x, p.y - 30, 6, '#22e6ff', 4);
+      await this.settle(); // このまま勝負 (ドローせずに確定)
     }
-    this.updatePreview();
   }
 
   // ============================================================
-  // 画面: タイトル
+  // 掛け金
+  // ============================================================
+  private currentBet(): number {
+    const g = this.game;
+    return this.betMode.ratio != null ? g.clampBet(g.coins * this.betMode.ratio) : g.clampBet(this.betMode.value);
+  }
+
+  private stepBet(dir: 1 | -1) {
+    if (this.busy || this.game?.phase !== 'bet') return;
+    const next = this.game.clampBet(niceStep(this.currentBet(), dir));
+    this.betMode = { ratio: null, value: next };
+    sfx.bet(Math.round(Math.log2(next)));
+    pop(this.el.bet, 1.2);
+    this.renderBet();
+  }
+
+  private setBetRatio(r: number) {
+    if (this.busy || this.game?.phase !== 'bet') return;
+    this.betMode = { ratio: r, value: 0 };
+    if (r >= 1) {
+      sfx.xmult(2);
+      shake(this.el.app, 4);
+    } else sfx.bet(Math.round(r * 20));
+    pop(this.el.bet, 1.3);
+    this.renderBet();
+  }
+
+  private renderBet() {
+    const g = this.game;
+    const bet = this.currentBet();
+    this.el.bet.textContent = fmt(bet);
+    this.el.betPanel.querySelectorAll<HTMLElement>('[data-ratio]').forEach((b) =>
+      b.classList.toggle('on', this.betMode.ratio === Number(b.dataset.ratio)),
+    );
+    this.el.betPanel.classList.toggle('all-in', bet >= Math.floor(g.coins));
+    if (g.phase === 'bet') this.setFormula(bet, null);
+    this.renderPaytable();
+    this.updateControls();
+  }
+
+  // ============================================================
+  // タイトル / 開始 / 再開
   // ============================================================
   private showTitle() {
     this.busy = true;
     document.body.classList.add('on-title');
     const best = this.loadBest();
+    const save = this.loadSave();
     this.el.overlay.innerHTML = `
       <div class="screen title-screen">
         <div class="logo">${[...'HYPER'].map((c, i) => `<span style="--d:${i}">${c}</span>`).join('')}<br>${[...'POKER'].map((c, i) => `<span class="l2" style="--d:${i + 5}">${c}</span>`).join('')}</div>
-        <p class="tagline">役を作れ。コインを稼げ。<br>ノルマは<b>指数関数的</b>に膨らんでいく。</p>
-        <button class="btn btn-play big" id="start">START</button>
+        <p class="tagline">賭けろ。引け。稼げ。<br>ノルマは<b>指数関数的</b>に膨らんでいく。</p>
+        ${save ? `<button class="btn btn-play big" id="continue">CONTINUE<small>STAGE ${save.stage} ・ 🪙 ${fmt(save.coins)}</small></button>` : ''}
+        <button class="btn ${save ? '' : 'btn-play'} big" id="start">${save ? 'NEW GAME' : 'START'}</button>
+        ${save ? '<div class="note">NEW GAME を始めると中断データは消えます</div>' : ''}
         ${best ? `<div class="best">BEST&nbsp; STAGE <b>${best.stage}</b> ・ 🪙 ${fmt(best.coins)}</div>` : ''}
         <details class="howto">
           <summary>遊び方</summary>
           <ul>
-            <li>手札から最大5枚選んで<b>役を出す</b>とコインを獲得</li>
-            <li>獲得コイン = (役の基礎 + カードの点数) × 倍率 × <b class="hot">FEVER</b></li>
-            <li>ワンペア以上を<b>連続で出す</b>と FEVER が上昇。ハイカードでリセット</li>
-            <li>各ステージ <b>限られたゲーム数 (4回)</b> 以内に累計コインをノルマまで届かせるとクリア → <b>アイテムを1つ獲得</b></li>
-            <li>アイテムスロットは <b>5つ</b>。満杯なら入れ替えかスキップ</li>
-            <li>1手で複数ノルマを突破すると、その数だけアイテムを獲得</li>
-            <li>ゲーム数を使い切ってノルマ未達なら GAME OVER</li>
-            <li>PC: 1-9キーで選択 / Enterで出す / Dで捨てる</li>
+            <li><b>掛け金</b>を決めて DEAL → 5枚配られる</li>
+            <li>残したいカードをタップして <b>HOLD</b> → DRAW で残りを1回だけ交換</li>
+            <li>完成した役の<b>配当倍率 × 掛け金</b>が払い戻される (ワンペアは掛け金が戻るだけ)</li>
+            <li>役を<b>連続で作る</b>と FEVER で配当アップ。ハイカードでリセット</li>
+            <li>各ステージ <b>${CONFIG.gamesPerStage}ゲーム以内</b>に所持コインをノルマまで増やせばクリア</li>
+            <li>1ゲームごと・ステージクリアごとに <b>🎫チケット</b>。ショップでアイテムを買える</li>
+            <li>アイテムは<b>ストック型</b> (スロット${CONFIG.itemSlots}枠・ステージ${CONFIG.slotMilestones.join('/')}で増加) と<b>即時消費型</b></li>
+            <li>ゲーム数を使い切るか、コインが尽きたら GAME OVER</li>
+            <li>進行は自動でブラウザに保存されます</li>
+            <li>PC: 1-5 HOLD / Enter 決定 / ↑↓ 掛け金 / S ショップ</li>
           </ul>
         </details>
         <input id="seed-input" class="seed-input" placeholder="シード (空欄でランダム)" maxlength="8" autocomplete="off">
@@ -183,172 +241,292 @@ export class App {
       const c = center(start);
       this.fx.confetti(c.x, c.y, 80, -Math.PI / 2, Math.PI * 2, 14);
       flash('#ff2bd6', 300, 0.4);
+      this.clearSave();
       void this.newRun(seed);
+    });
+    document.getElementById('continue')?.addEventListener('click', () => {
+      sfx.unlock();
+      sfx.fanfare(0);
+      if (save) void this.continueRun(save);
     });
   }
 
-  // ============================================================
-  // ゲーム進行
-  // ============================================================
-  private async newRun(seed: number) {
-    this.busy = true;
+  private prepareRun() {
     this.el.overlay.innerHTML = '';
     document.body.classList.remove('dead', 'on-title', 'last-game');
-    this.game = new Game(seed);
-    this.displayedCoins = 0;
-    this.cardEls.clear();
-    this.el.hand.innerHTML = '';
-    this.el.playArea.innerHTML = '';
-    this.el.sortRank.classList.add('on');
-    this.el.sortSuit.classList.remove('on');
-    this.renderItems();
-    this.renderHUD();
+    this.held.clear();
+    this.slots.forEach((s) => (s.innerHTML = ''));
+    this.betMode = { ratio: CONFIG.defaultBetRatio, value: 0 };
     (window as unknown as { __hp: unknown }).__hp = { app: this, game: this.game };
-    await this.startStage(true);
+  }
+
+  private async newRun(seed: number) {
+    this.busy = true;
+    this.game = new Game(seed);
+    this.displayedCoins = this.game.coins;
+    this.prepareRun();
+    this.renderAll();
+    await this.beginStage(true);
+    this.enterBetPhase();
+  }
+
+  private async continueRun(data: SaveData) {
+    this.busy = true;
+    try {
+      this.game = Game.fromJSON(data);
+    } catch {
+      this.toast('セーブデータを読み込めませんでした');
+      this.clearSave();
+      this.showTitle();
+      return;
+    }
+    const g = this.game;
+    this.displayedCoins = g.coins;
+    this.prepareRun();
+    this.renderAll();
+    if (g.phase === 'draw') {
+      // 配られた手札の途中から再開 (乱数状態も保存しているので、引き直しても同じ結果になる)
+      g.hand.forEach((c, i) => this.slots[i].appendChild(this.makeCard(c, false)));
+      this.enterDrawPhase();
+      return;
+    }
+    if (await this.resolveClears()) return this.enterBetPhase();
+    if (g.isOver) return this.gameOver();
+    this.enterBetPhase();
+  }
+
+  // ============================================================
+  // フェーズ
+  // ============================================================
+  private enterBetPhase() {
+    const g = this.game;
+    document.body.dataset.phase = 'bet';
+    this.slots.forEach((s) => s.firstElementChild?.classList.add('spent'));
+    this.held.clear();
+    this.el.handName.className = 'hand-name dim';
+    this.el.handName.innerHTML = `掛け金を決めて <b>DEAL</b>${g.nextPayMul > 1 ? `<small class="boost">⚡ 次のゲームの払い戻し ×${g.nextPayMul}</small>` : ''}`;
+    this.el.feverX.className = 'fever-x';
+    this.renderHUD();
+    this.busy = false;
+    this.renderBet();
+    this.save();
+  }
+
+  private enterDrawPhase() {
+    document.body.dataset.phase = 'draw';
+    this.renderHUD();
+    this.setFormula(this.game.bet, null);
+    this.updatePreview();
     this.busy = false;
     this.updateControls();
   }
 
-  private async startStage(first = false) {
+  private updateControls() {
     const g = this.game;
-    const gains = g.startStage();
-    this.selected = [];
-    this.cardEls.forEach((el) => el.remove());
-    this.cardEls.clear();
-    this.renderHUD();
-    this.resetBoard();
-    if (!first) await this.stageIntro();
-    const drawn = g.draw();
-    this.renderHand(drawn);
-    await wait(drawn.length * 60 + 300);
-    for (const gain of gains) {
-      const itemEl = this.el.items.querySelector(`[data-uid="${gain.uid}"]`);
-      if (itemEl) {
-        const p = center(itemEl);
-        pop(itemEl, 1.5, 10);
-        floatText(p.x, p.y, `+${fmt(gain.coins)}`, 'fx-coin');
-        this.fx.homingCoins(p.x, p.y, ...this.coinTarget(), 14, () => sfx.coinLand(Math.random() * 10));
-        sfx.chip(4);
-      }
-      await this.countCoins(this.displayedCoins + gain.coins, 600);
+    if (!g) return;
+    const bet = g.phase === 'bet';
+    const e = this.el;
+    e.betPanel.classList.toggle('locked', !bet || this.busy);
+    e.betPanel.querySelectorAll<HTMLButtonElement>('button').forEach((b) => (b.disabled = !bet || this.busy));
+    if (bet) {
+      e.btnMain.textContent = 'DEAL';
+      e.btnSub.textContent = '🎫 SHOP';
+      e.btnMain.disabled = this.busy || !g.canDeal(this.currentBet());
+    } else {
+      e.btnMain.textContent = g.drawsLeft > 1 ? `DRAW (残り${g.drawsLeft})` : g.drawsLeft === 1 ? 'DRAW' : '勝負!';
+      e.btnSub.textContent = 'このまま勝負';
+      e.btnMain.disabled = this.busy;
     }
-    this.updatePreview();
-    if (gains.length) await this.resolveClears();
+    e.btnSub.disabled = this.busy;
+    e.btnMain.classList.toggle('ready', !e.btnMain.disabled);
   }
 
-  private async stageIntro() {
+  // ============================================================
+  // 1ゲーム: DEAL → HOLD/DRAW → 勝負
+  // ============================================================
+  private async deal() {
     const g = this.game;
-    const b = document.createElement('div');
-    b.className = 'stage-intro';
-    b.innerHTML = `<div class="si-stage">STAGE ${g.stage}</div><div class="si-quota">ノルマ 🪙 ${fmt(g.quota)}</div><div class="si-goal">あと ${fmt(g.quota - g.coins)} を <b>${g.handsLeft}ゲーム</b> 以内に!</div>`;
-    this.el.overlay.appendChild(b);
-    sfx.handReveal(Math.min(9, g.stage));
-    await wait(1100);
-    b.remove();
-  }
-
-  private async playSelected() {
-    const g = this.game;
-    if (this.busy || !g || !g.canPlay(this.selected.length)) return;
+    const bet = this.currentBet();
+    if (!g.canDeal(bet)) return sfx.deny();
     this.busy = true;
     this.updateControls();
-    const ids = [...this.selected];
-    this.selected = [];
-    const { played, result } = g.play(ids);
-    sfx.whoosh();
+    const allIn = bet >= Math.floor(g.coins);
+    await this.clearTable();
+    g.deal(bet);
+    this.save();
 
-    // 手札 → 場 (FLIP アニメーション)
-    const els = played.map((c) => this.cardEls.get(c.id)!);
-    const before = els.map((el) => el.getBoundingClientRect());
-    els.forEach((el, i) => {
-      this.cardEls.delete(played[i].id);
-      el.classList.remove('selected');
-      el.classList.add('in-play');
-      this.el.playArea.appendChild(el);
+    // 掛け金がコインカウンターから BET 枠へ
+    const from = center(this.el.coinIco);
+    const to = center(this.el.base);
+    this.fx.homingCoins(from.x, from.y, to.x, to.y, Math.min(30, 5 + Math.round(Math.log2(bet + 1) * 2)), () => sfx.coinLand(Math.random() * 6));
+    this.setFormula(bet, null);
+    pop(this.el.base, 1.3);
+    void this.countCoins(g.coins, 350);
+    if (allIn) await this.allInBanner();
+    this.renderHUD();
+    this.updateControls();
+
+    // 裏向きで配ってから1枚ずつめくる
+    const els = g.hand.map((c, i) => {
+      const el = this.makeCard(c, true);
+      this.slots[i].appendChild(el);
+      this.flyIn(el, i);
+      return el;
     });
-    els.forEach((el, i) => {
-      const after = el.getBoundingClientRect();
-      el.animate(
-        [
-          { transform: `translate(${before[i].left - after.left}px, ${before[i].top - after.top}px)` },
-          { transform: 'translate(0, 0)' },
-        ],
-        { duration: 320 / settings.speed, delay: (i * 50) / settings.speed, easing: 'cubic-bezier(.2,.9,.3,1.25)', fill: 'backwards', composite: 'add' },
-      );
-    });
-    this.renderHand();
-    await wait(420 + els.length * 50);
-    const scoringIds = new Set(result.scoring.map((c) => c.id));
-    els.forEach((el) => !scoringIds.has(el.dataset.id!) && el.classList.add('dim'));
+    await wait(420 + els.length * 70);
+    for (let i = 0; i < els.length; i++) {
+      this.flip(els[i], i);
+      await wait(90);
+    }
+    await wait(200);
+    this.enterDrawPhase();
+  }
 
-    await this.animateScore(result);
-    await this.clearPlayArea();
+  private toggleHold(i: number) {
+    const g = this.game;
+    if (this.busy || g?.phase !== 'draw' || g.drawsLeft <= 0) return;
+    const card = g.hand[i];
+    const el = this.slots[i].firstElementChild as HTMLElement | null;
+    if (!card || !el) return;
+    if (this.held.has(card.id)) {
+      this.held.delete(card.id);
+      el.classList.remove('held');
+      sfx.deselect();
+    } else {
+      this.held.add(card.id);
+      el.classList.add('held');
+      sfx.select(this.held.size - 1);
+      const p = center(el);
+      this.fx.sparks(p.x, p.y - 30, 6, '#22e6ff', 4);
+    }
+  }
 
-    if (await this.resolveClears()) {
+  private async drawCards() {
+    const g = this.game;
+    this.busy = true;
+    this.updateControls();
+    if (g.drawsLeft <= 0) return this.settle();
+    const replaced = g.draw(this.held);
+    this.save();
+    if (replaced.length) {
+      sfx.discard();
+      for (const { index } of replaced) {
+        const old = this.slots[index].firstElementChild as HTMLElement | null;
+        if (old) this.flyOut(old, index);
+      }
+      await wait(300);
+      const els = replaced.map(({ index, card }, k) => {
+        const el = this.makeCard(card, true);
+        this.slots[index].appendChild(el);
+        this.flyIn(el, k);
+        return el;
+      });
+      await wait(400 + els.length * 70);
+      // 強い役が完成するなら最後の1枚をじらす
+      const finalTier = HANDS[evaluateHand(g.hand).type].tier;
+      for (let k = 0; k < els.length; k++) {
+        if (k === els.length - 1 && finalTier >= HANDS.STRAIGHT.tier) await this.squeeze(els[k]);
+        this.flip(els[k], k);
+        await wait(110);
+      }
+      await wait(200);
+    }
+    this.held.clear();
+    this.slots.forEach((s) => s.firstElementChild?.classList.remove('held'));
+    if (g.drawsLeft > 0) {
+      this.updatePreview();
       this.busy = false;
       this.updateControls();
       return;
     }
-    if (g.isOver) {
-      await this.gameOver();
-      return;
+    await this.settle();
+  }
+
+  private async settle() {
+    const g = this.game;
+    this.slots.forEach((s) => s.firstElementChild?.classList.remove('held'));
+    this.held.clear();
+    const { result, tickets } = g.settle();
+    this.save();
+    await this.animateScore(result);
+    await this.ticketGain(tickets);
+    if (!(await this.resolveClears()) && g.isOver) return this.gameOver();
+    if (g.gamesLeft === 1 && g.coins < g.quota) {
+      this.renderHUD();
+      await this.lastGameWarning();
     }
-    const drawn = g.draw();
-    this.renderHand(drawn);
-    await wait(drawn.length * 60 + 200);
-    this.resetBoard();
-    if (g.handsLeft === 1) await this.lastGameWarning();
-    this.busy = false;
-    this.updateControls();
+    this.enterBetPhase();
   }
 
-  /** ラスト1ゲームの緊張感演出 */
-  private async lastGameWarning() {
-    const g = this.game;
-    const b = document.createElement('div');
-    b.className = 'last-banner';
-    b.innerHTML = `<div class="lb-main">LAST GAME!</div><div class="lb-sub">あと 🪙 ${fmt(g.quota - g.coins)}</div>`;
-    this.el.overlay.appendChild(b);
-    sfx.heartbeat();
-    vibrate([30, 80, 30]);
-    shake(this.el.app, 6);
-    await wait(1000);
-    b.remove();
+  // ============================================================
+  // カード
+  // ============================================================
+  private makeCard(c: Card, facedown: boolean): HTMLElement {
+    const el = document.createElement('div');
+    const face = c.rank >= 11 && c.rank <= 13;
+    el.className = `card suit-${c.suit}${face ? ' face' : ''}${c.rank === 14 ? ' ace' : ''}${facedown ? ' facedown' : ''}`;
+    el.dataset.id = c.id;
+    const r = rankLabel(c.rank);
+    const s = SUIT_SYMBOL[c.suit];
+    el.innerHTML = `
+      <div class="card-inner">
+        <div class="cface front">
+          <div class="c-corner"><b>${r}</b><i>${s}</i></div>
+          <div class="c-center">${face ? `<span class="glyph">${FACE_GLYPH[c.rank]}</span>` : s}</div>
+          <div class="c-corner br"><b>${r}</b><i>${s}</i></div>
+        </div>
+        <div class="cface back"></div>
+      </div>
+      <div class="hold-tag">HOLD</div>`;
+    return el;
   }
 
-  private async discardSelected() {
-    const g = this.game;
-    if (this.busy || !g || !g.canDiscard(this.selected.length)) return;
-    this.busy = true;
-    const ids = [...this.selected];
-    this.selected = [];
-    const cards = g.discard(ids);
-    sfx.discard();
-    cards.forEach((c, i) => {
-      const el = this.cardEls.get(c.id)!;
-      this.cardEls.delete(c.id);
-      el.animate(
-        [{ transform: 'translate(0,0) rotate(0)', opacity: 1 }, { transform: `translate(${120 + i * 20}px, 260px) rotate(${60 + i * 15}deg)`, opacity: 0 }],
-        { duration: 380 / settings.speed, delay: (i * 40) / settings.speed, easing: 'cubic-bezier(.5,0,.8,.4)', fill: 'forwards', composite: 'add' },
-      ).onfinish = () => el.remove();
-    });
-    this.renderHUD();
-    await wait(380 + cards.length * 40);
-    const drawn = g.draw();
-    this.renderHand(drawn);
-    await wait(drawn.length * 60 + 200);
-    this.busy = false;
-    this.updatePreview();
+  private flyIn(el: HTMLElement, order: number) {
+    const r = el.getBoundingClientRect();
+    el.animate(
+      [
+        { transform: `translate(${innerWidth - r.left}px, ${-r.top - 80}px) rotate(-160deg) scale(.5)`, opacity: 0 },
+        { transform: 'translate(0,0) rotate(0) scale(1)', opacity: 1 },
+      ],
+      { duration: 380 / settings.speed, delay: (order * 70) / settings.speed, easing: 'cubic-bezier(.2,.9,.3,1.15)', fill: 'backwards' },
+    );
+    setTimeout(() => sfx.deal(order), (order * 70) / settings.speed);
   }
 
-  /** ノルマ突破を処理。クリアがあれば演出→アイテム選択→次ステージまで行い true を返す */
-  private async resolveClears(): Promise<boolean> {
-    const n = this.game.advanceClearedStages();
-    if (n === 0) return false;
-    await this.celebrateClear(n);
-    for (let k = 0; k < n; k++) await this.pickItem(k, n);
-    await this.startStage();
-    return true;
+  private flyOut(el: HTMLElement, order: number) {
+    el.animate(
+      [{ transform: 'translate(0,0) rotate(0)', opacity: 1 }, { transform: `translate(${(order - 2) * 30}px, 240px) rotate(${(order - 2) * 25 + 40}deg)`, opacity: 0 }],
+      { duration: 300 / settings.speed, easing: 'cubic-bezier(.5,0,.8,.4)', fill: 'forwards' },
+    ).onfinish = () => el.remove();
+  }
+
+  private flip(el: HTMLElement, i: number) {
+    el.classList.remove('facedown');
+    sfx.flip(i);
+    const p = center(el);
+    this.fx.sparks(p.x, p.y, 5, '#ffffff', 3);
+  }
+
+  /** 最後の1枚をじらしてからめくる */
+  private async squeeze(el: HTMLElement) {
+    el.classList.add('squeeze');
+    document.body.classList.add('suspense');
+    for (let i = 0; i < 6; i++) {
+      sfx.squeeze(i * 2);
+      await wait(130 - i * 8);
+    }
+    el.classList.remove('squeeze');
+    document.body.classList.remove('suspense');
+    flash('#ffffff', 250, 0.5);
+    const p = center(el);
+    this.fx.ring(p.x, p.y, '#ffd34d', 160);
+    this.fx.stars(p.x, p.y, 24);
+  }
+
+  private async clearTable() {
+    const olds = this.slots.map((s) => s.firstElementChild as HTMLElement | null);
+    olds.forEach((el, i) => el && this.flyOut(el, i));
+    if (olds.some(Boolean)) await wait(260);
   }
 
   // ============================================================
@@ -357,8 +535,8 @@ export class App {
   private async animateScore(r: ScoreResult) {
     const info = HANDS[r.type];
     const hn = this.el.handName;
-    hn.textContent = `${info.name}${r.level > 1 ? ` Lv.${r.level}` : ''}`;
-    hn.className = `hand-name reveal tier-${Math.min(9, info.tier)}`;
+    hn.textContent = r.type === 'HIGH_CARD' ? 'ノーペア' : info.name;
+    hn.className = `hand-name reveal tier-${info.tier}`;
     sfx.handReveal(info.tier);
     shake(this.el.app, 2 + info.tier * 1.5);
     const hp = center(hn);
@@ -367,28 +545,36 @@ export class App {
       flash('#ffd34d', 400, 0.4);
       this.fx.stars(hp.x, hp.y, 30);
     }
+    this.renderPaytable(r.type, r.type !== 'HIGH_CARD');
     const first = r.steps[0];
     this.setFormula(first.base, first.mult);
-    pop(this.el.base, 1.3);
     pop(this.el.mult, 1.3);
+    // 役に関係ないカードは暗く
+    const scoringIds = new Set(r.scoring.map((c) => c.id));
+    this.slots.forEach((s) => {
+      const el = s.firstElementChild as HTMLElement | null;
+      if (el && (!scoringIds.has(el.dataset.id!) || r.type === 'HIGH_CARD')) el.classList.add('dim');
+    });
     await wait(450);
 
     let i = 0;
     for (const step of r.steps.slice(1)) {
       const srcEl = this.sourceEl(step.src);
-      const p = srcEl ? center(srcEl) : center(this.el.base);
+      const p = srcEl ? center(srcEl) : center(this.el.mult);
       if (srcEl) {
-        pop(srcEl, 1.3, (Math.random() - 0.5) * 16);
+        pop(srcEl, 1.25, (Math.random() - 0.5) * 14);
         srcEl.classList.remove('hit');
         void srcEl.offsetWidth;
         srcEl.classList.add('hit');
       }
       this.setFormula(step.base, step.mult);
-      if (step.fx === 'base') {
+      if (step.fx === 'card') {
+        sfx.chip(i);
+        this.fx.sparks(p.x, p.y, 8, '#22e6ff', 5);
+      } else if (step.fx === 'base') {
         floatText(p.x, p.y - 30, step.label, 'fx-base');
         pop(this.el.base, 1.35);
         sfx.chip(i);
-        this.fx.sparks(p.x, p.y, 8, '#22e6ff', 5);
       } else if (step.fx === 'mult') {
         floatText(p.x, p.y - 30, step.label, 'fx-mult');
         pop(this.el.mult, 1.35);
@@ -405,46 +591,51 @@ export class App {
         this.fx.ring(p.x, p.y, '#ff2bd6', 120);
       }
       i++;
-      await wait(Math.max(85, 330 * Math.pow(0.88, i)));
+      await wait(Math.max(85, 300 * Math.pow(0.88, i)));
     }
 
     // FEVER
     const fx = this.el.feverX;
     if (r.feverBroken) {
-      fx.textContent = '';
       this.el.feverBox.classList.add('broken');
       const p = center(this.el.feverBox);
       floatText(p.x, p.y + 20, 'FEVER BREAK…', 'fx-break');
       sfx.feverBreak();
       shake(this.el.app, 10);
       this.fx.sparks(p.x, p.y, 40, '#9aa', 10);
-      await wait(600);
+      await wait(500);
       this.el.feverBox.classList.remove('broken');
-    } else if (r.fever > 1) {
+    } else if (r.fever > 1 && r.win) {
       fx.textContent = `×${r.fever.toFixed(2)}`;
       fx.className = 'fever-x show';
       pop(fx, 1.6, -6);
       sfx.feverUp(r.newStreak);
       const p = center(fx);
       this.fx.sparks(p.x, p.y, 20, '#ff9d00', 8);
-      await wait(420);
+      await wait(400);
     }
     this.renderHUD();
 
-    // 合計
-    await this.slamTotal(r.total);
+    if (r.win) await this.slamTotal(r);
+    else await this.loseAnim(r);
   }
 
-  private tierFor(total: number): number {
-    const need = Math.max(1, this.game.quota - this.game.prevQuota);
-    const ratio = total / need;
-    return ratio < 0.15 ? 0 : ratio < 0.35 ? 1 : ratio < 0.7 ? 2 : ratio < 1.5 ? 3 : ratio < 4 ? 4 : 5;
+  private tierFor(r: ScoreResult): number {
+    const g = this.game;
+    const odds = r.total / Math.max(1, r.bet);
+    if (odds < 1.01) return 0;
+    const before = g.coins - r.total;
+    const ratio = r.total / Math.max(1, g.quota - before);
+    const byNeed = ratio < 0.15 ? 0 : ratio < 0.35 ? 1 : ratio < 0.7 ? 2 : ratio < 1.5 ? 3 : ratio < 4 ? 4 : 5;
+    const byOdds = odds < 2 ? 0 : odds < 4 ? 1 : odds < 8 ? 2 : odds < 25 ? 3 : odds < 100 ? 4 : 5;
+    return Math.min(5, Math.max(byNeed, byOdds));
   }
 
-  private async slamTotal(total: number) {
-    const tier = this.tierFor(total);
+  private async slamTotal(r: ScoreResult) {
+    const tier = this.tierFor(r);
     const s = this.el.slam;
-    s.innerHTML = `<div class="slam-num">+${fmt(total)}</div>${TIER_WORDS[tier] ? `<div class="slam-word">${TIER_WORDS[tier]}</div>` : ''}`;
+    const odds = r.total / Math.max(1, r.bet);
+    s.innerHTML = `<div class="slam-num">+${fmt(r.total)}</div><div class="slam-odds">BET ×${fmtMult(Math.floor(odds * 100) / 100)}</div>${TIER_WORDS[tier] ? `<div class="slam-word">${TIER_WORDS[tier]}</div>` : ''}`;
     s.className = `slam show tier-${tier}`;
     sfx.slam(tier);
     shake(this.el.app, 4 + tier * 5);
@@ -464,9 +655,9 @@ export class App {
     }
     await wait(550 + tier * 120);
 
-    // コインがカウンターへ吸い込まれる
     let landed = 0;
-    this.fx.homingCoins(c.x, c.y, ...this.coinTarget(), Math.min(70, 10 + tier * 12), () => {
+    const [tx, ty] = this.coinTarget();
+    this.fx.homingCoins(c.x, c.y, tx, ty, Math.min(70, 10 + tier * 12), () => {
       landed++;
       if (landed % 2 === 0) sfx.coinLand(landed / 2);
       this.el.coinIco.classList.remove('bump');
@@ -477,6 +668,32 @@ export class App {
     s.classList.add('out');
     await this.countCoins(this.game.coins, 650 + tier * 250);
     s.className = 'slam';
+  }
+
+  private async loseAnim(r: ScoreResult) {
+    const s = this.el.slam;
+    const miss = nearMiss(this.game.hand);
+    s.innerHTML = `<div class="slam-num lose">LOSE</div><div class="slam-odds">-${fmt(r.bet)}</div>${miss ? `<div class="slam-miss">惜しい! ${miss}</div>` : ''}`;
+    s.className = 'slam show lose';
+    sfx.lose();
+    if (miss) setTimeout(() => sfx.nearMiss(), 350 / settings.speed);
+    shake(this.el.app, 3);
+    await wait(miss ? 1300 : 900);
+    s.classList.add('out');
+    await wait(300);
+    s.className = 'slam';
+    this.setCoins(this.game.coins);
+  }
+
+  private async ticketGain(n: number) {
+    if (n <= 0) return;
+    const p = center(this.el.tickets);
+    floatText(p.x, p.y - 10, `+${n} 🎫`, 'fx-ticket');
+    sfx.ticket();
+    pop(this.el.tickets.parentElement, 1.25, 4);
+    this.fx.sparks(p.x, p.y, 12, '#7cff6b', 5);
+    this.renderHUD();
+    await wait(380);
   }
 
   private coinTarget(): [number, number] {
@@ -492,7 +709,7 @@ export class App {
     await tween(from, to, ms, (v) => {
       this.setCoins(v);
       const now = performance.now();
-      if (now - lastTick > 45) {
+      if (now - lastTick > 45 && to > from) {
         lastTick = now;
         sfx.tick(n++);
       }
@@ -503,25 +720,62 @@ export class App {
   }
 
   private sourceEl(src: StepSource): HTMLElement | null {
-    if (src.kind === 'card') return this.el.playArea.querySelector(`[data-id="${src.cardId}"]`);
+    if (src.kind === 'card') return this.el.hand.querySelector(`[data-id="${src.cardId}"]`);
     if (src.kind === 'item') return this.el.items.querySelector(`[data-uid="${src.uid}"]`);
+    if (src.kind === 'buff') return this.el.paytable.querySelector('.on') ?? this.el.handName;
     return this.el.handName;
   }
 
-  private async clearPlayArea() {
-    const cards = [...this.el.playArea.children] as HTMLElement[];
-    cards.forEach((el, i) =>
-      el.animate([{ transform: 'translateY(0)', opacity: 1 }, { transform: 'translateY(-80px) scale(.7)', opacity: 0 }], {
-        duration: 260 / settings.speed, delay: (i * 30) / settings.speed, fill: 'forwards', easing: 'ease-in', composite: 'add',
-      }),
-    );
-    await wait(300 + cards.length * 30);
-    this.el.playArea.innerHTML = '';
+  // ============================================================
+  // ステージ進行
+  // ============================================================
+  /** ノルマ突破を処理。クリアがあれば演出→チケット→ショップ→次ステージまで行い true */
+  private async resolveClears(): Promise<boolean> {
+    if (this.game.coins < this.game.quota) return false;
+    const r = this.game.advanceClearedStages();
+    if (r.stages === 0) return false;
+    this.save();
+    await this.celebrateClear(r.stages);
+    await this.clearBonus(r);
+    if (r.slotsGained > 0) await this.slotUp(r.slotsGained);
+    await this.beginStage(false);
+    return true;
   }
 
-  // ============================================================
-  // ステージクリア & アイテム選択
-  // ============================================================
+  private async beginStage(first: boolean) {
+    const g = this.game;
+    const gains = g.startStage();
+    this.save();
+    this.renderAll();
+    await this.clearTable();
+    if (!first) await this.openShop();
+    await this.stageIntro();
+    for (const gain of gains) {
+      const itemEl = this.el.items.querySelector(`[data-uid="${gain.uid}"]`);
+      if (itemEl) {
+        const p = center(itemEl);
+        pop(itemEl, 1.5, 10);
+        floatText(p.x, p.y, `+${fmt(gain.coins)}`, 'fx-coin');
+        this.fx.homingCoins(p.x, p.y, ...this.coinTarget(), 14, () => sfx.coinLand(Math.random() * 10));
+        sfx.chip(4);
+      }
+      await this.countCoins(this.displayedCoins + gain.coins, 600);
+    }
+    this.setCoins(g.coins);
+    if (gains.length) await this.resolveClears();
+  }
+
+  private async stageIntro() {
+    const g = this.game;
+    const b = document.createElement('div');
+    b.className = 'stage-intro';
+    b.innerHTML = `<div class="si-stage">STAGE ${g.stage}</div><div class="si-quota">ノルマ 🪙 ${fmt(g.quota)}</div><div class="si-goal">あと ${fmt(Math.max(0, g.quota - g.coins))} を <b>${g.gamesLeft}ゲーム</b> 以内に!</div>`;
+    this.el.overlay.appendChild(b);
+    sfx.handReveal(Math.min(9, g.stage));
+    await wait(1200);
+    b.remove();
+  }
+
   private async celebrateClear(n: number) {
     const g = this.game;
     const b = document.createElement('div');
@@ -542,129 +796,224 @@ export class App {
       this.fx.confetti(w / 2, h, 100, -Math.PI / 2, 0.6, 28);
       this.fx.stars(w / 2, h / 3, 40);
     }, 350);
-    // HUD を新ステージへ
     this.el.stage.textContent = String(g.stage);
     pop(this.el.stage, 1.8, 10);
-    this.el.quotaBar.classList.add('reset');
-    this.renderHUD();
     await wait(1900);
-    this.el.quotaBar.classList.remove('reset');
     b.classList.add('out');
     await wait(250);
     b.remove();
   }
 
-  private pickItem(k: number, n: number): Promise<void> {
-    const g = this.game;
-    const choices = g.rollItems();
-    const screen = document.createElement('div');
-    screen.className = 'screen pick-screen';
-    screen.innerHTML = `
-      <h2>アイテムを選べ${n > 1 ? ` <small>${k + 1} / ${n}</small>` : ''}</h2>
-      <div class="pick-slots">${this.slotsHtml()}</div>
-      <div class="pick-cards">
-        ${choices
-          .map(
-            (d, i) => `
-          <button class="item-card rarity-${d.rarity}" data-i="${i}" disabled>
-            <div class="ic-inner">
-              <div class="ic-back">?</div>
-              <div class="ic-front">
-                <div class="ic-rarity">${RARITY_LABEL[d.rarity]}</div>
-                <div class="ic-icon">${d.icon}</div>
-                <div class="ic-name">${d.name}</div>
-                <div class="ic-desc">${describeItem(d)}</div>
-              </div>
-            </div>
-          </button>`,
-          )
-          .join('')}
-      </div>
-      <p class="pick-hint">${g.slotsFull ? `⚠ スロット満杯 (${g.items.length}/${g.itemSlots}) — 選ぶと入れ替え` : `スロット ${g.items.length}/${g.itemSlots}`}</p>
-      <button class="btn btn-ghost" data-act="skip">スキップ</button>`;
-    this.el.overlay.appendChild(screen);
-    const cards = [...screen.querySelectorAll<HTMLButtonElement>('.item-card')];
+  private async clearBonus(r: ClearResult) {
+    const b = document.createElement('div');
+    b.className = 'bonus-panel';
+    const lines: [string, number][] = [['クリアボーナス', r.clearTickets], ['残りゲームボーナス', r.unusedTickets]];
+    b.innerHTML = lines.map(([l, n]) => `<div class="bp-line"><span>${l}</span><b>+${n} 🎫</b></div>`).join('');
+    this.el.overlay.appendChild(b);
+    const rows = [...b.querySelectorAll<HTMLElement>('.bp-line')];
+    for (let k = 0; k < rows.length; k++) {
+      rows[k].classList.add('show');
+      if (lines[k][1] > 0) sfx.ticket();
+      await wait(380);
+    }
+    this.renderHUD();
+    pop(this.el.tickets.parentElement, 1.3);
+    await wait(700);
+    b.classList.add('out');
+    await wait(250);
+    b.remove();
+  }
 
-    // 1枚ずつめくる (レアほど派手)
-    cards.forEach((card, i) => {
-      setTimeout(() => {
-        const d = choices[i];
-        card.classList.add('revealed');
-        card.disabled = false;
-        sfx.reveal(d.rarity);
-        const p = center(card);
-        if (d.rarity === 'legendary') {
-          flash('#ffd34d', 700, 0.7);
-          shake(this.el.app, 20);
-          vibrate([80, 40, 120]);
-          this.fx.stars(p.x, p.y, 60, '#ffd34d');
-          this.fx.ring(p.x, p.y, '#ffd34d', 300);
-          this.fx.confetti(p.x, p.y, 80, -Math.PI / 2, Math.PI * 2, 14);
-        } else if (d.rarity === 'rare') {
-          flash('#a46bff', 300, 0.3);
-          this.fx.stars(p.x, p.y, 25, '#c9a2ff');
-        } else if (d.rarity === 'uncommon') {
-          this.fx.sparks(p.x, p.y, 20, '#22e6ff', 6);
-        }
-      }, (300 + i * 380) / settings.speed);
-    });
+  private async slotUp(n: number) {
+    const b = document.createElement('div');
+    b.className = 'clear-banner slot-up';
+    b.innerHTML = `<div class="cb-main">アイテム枠 +${n}!</div><div class="cb-sub">スロット ${this.game.itemSlots} 枠</div>`;
+    this.el.overlay.appendChild(b);
+    sfx.reveal('legendary');
+    flash('#22e6ff', 500, 0.5);
+    this.renderItems();
+    const slot = this.el.items.querySelector<HTMLElement>('.item.empty:last-child');
+    if (slot) {
+      slot.classList.add('new');
+      const p = center(slot);
+      this.fx.stars(p.x, p.y, 40, '#22e6ff');
+    }
+    await wait(1600);
+    b.remove();
+  }
+
+  private async lastGameWarning() {
+    const g = this.game;
+    const b = document.createElement('div');
+    b.className = 'last-banner';
+    b.innerHTML = `<div class="lb-main">LAST GAME!</div><div class="lb-sub">あと 🪙 ${fmt(g.quota - g.coins)}</div>`;
+    this.el.overlay.appendChild(b);
+    sfx.heartbeat();
+    vibrate([30, 80, 30]);
+    shake(this.el.app, 6);
+    await wait(1000);
+    b.remove();
+  }
+
+  private async allInBanner() {
+    const b = document.createElement('div');
+    b.className = 'allin-banner';
+    b.innerHTML = '<div>ALL IN!!</div>';
+    this.el.overlay.appendChild(b);
+    sfx.allIn();
+    vibrate([20, 30, 20, 30, 120]);
+    await wait(700);
+    flash('#ff1e3c', 400, 0.45);
+    shake(this.el.app, 16);
+    await wait(500);
+    b.remove();
+  }
+
+  // ============================================================
+  // ショップ
+  // ============================================================
+  private openShop(): Promise<void> {
+    const g = this.game;
+    const screen = document.createElement('div');
+    screen.className = 'screen shop-screen';
+    this.el.overlay.appendChild(screen);
+
+    const cardHtml = (d: ItemDef | null, i: number, row: 'stock' | 'consume') => {
+      if (!d) return `<div class="item-card sold ${row}"><div class="ic-inner"><div class="ic-front"><div class="sold-label">SOLD</div></div></div></div>`;
+      const afford = g.tickets >= priceOf(d);
+      return `
+        <button class="item-card ${row} rarity-${d.rarity}${afford ? '' : ' poor'}" data-row="${row}" data-i="${i}">
+          <div class="ic-inner">
+            <div class="ic-back">?</div>
+            <div class="ic-front">
+              <div class="ic-rarity">${row === 'consume' ? '即時' : RARITY_LABEL[d.rarity]}</div>
+              <div class="ic-icon">${d.icon}</div>
+              <div class="ic-name">${d.name}</div>
+              <div class="ic-desc">${describeItem(d)}</div>
+              <div class="ic-price">🎫 ${priceOf(d)}</div>
+            </div>
+          </div>
+        </button>`;
+    };
+
+    const render = () => {
+      const fresh = g.shopFresh;
+      g.shopFresh = false;
+      screen.innerHTML = `
+        <div class="shop-head"><h2>SHOP</h2><div class="shop-tickets">🎫 <b>${g.tickets}</b></div></div>
+        <div class="shop-sec"><h4>ストック <small>スロットに入れて持ち続ける (${g.items.length}/${g.itemSlots})</small></h4>
+          <div class="pick-slots">${this.slotsHtml()}</div>
+          <div class="pick-cards">${g.shop.map((d, i) => cardHtml(d, i, 'stock')).join('')}</div>
+        </div>
+        <div class="shop-sec"><h4>即時消費 <small>買った瞬間に効果発動</small></h4>
+          <div class="pick-cards">${g.shopConsumables.map((d, i) => cardHtml(d, i, 'consume')).join('')}</div>
+        </div>
+        <div class="shop-btns">
+          <button class="btn" data-act="reroll" ${g.canReroll() ? '' : 'disabled'}>🔄 品替え 🎫${CONFIG.rerollCost}</button>
+          <button class="btn btn-play" data-act="close">閉じる</button>
+        </div>`;
+      const cards = [...screen.querySelectorAll<HTMLElement>('.item-card:not(.sold)')];
+      if (!fresh) {
+        cards.forEach((c) => c.classList.add('revealed'));
+        return;
+      }
+      cards.forEach((card, i) => {
+        setTimeout(() => {
+          card.classList.add('revealed');
+          const row = card.dataset.row as 'stock' | 'consume';
+          const d = (row === 'stock' ? g.shop : g.shopConsumables)[Number(card.dataset.i)];
+          if (!d) return;
+          sfx.reveal(d.rarity);
+          const p = center(card);
+          if (d.rarity === 'legendary') {
+            flash('#ffd34d', 700, 0.7);
+            shake(this.el.app, 20);
+            vibrate([80, 40, 120]);
+            this.fx.stars(p.x, p.y, 60, '#ffd34d');
+            this.fx.ring(p.x, p.y, '#ffd34d', 300);
+            this.fx.confetti(p.x, p.y, 80, -Math.PI / 2, Math.PI * 2, 14);
+          } else if (d.rarity === 'rare') {
+            flash('#a46bff', 300, 0.3);
+            this.fx.stars(p.x, p.y, 25, '#c9a2ff');
+          } else if (d.rarity === 'uncommon') {
+            this.fx.sparks(p.x, p.y, 20, '#22e6ff', 6);
+          }
+        }, (200 + i * 180) / settings.speed);
+      });
+    };
+    render();
 
     return new Promise((resolve) => {
       let locked = false;
-      const finish = async () => {
-        screen.classList.add('out');
-        await wait(250);
-        screen.remove();
-        resolve();
-      };
-      const take = async (card: HTMLButtonElement, def: ItemDef, replaceUid?: number) => {
-        locked = true;
-        cards.forEach((c) => {
-          c.disabled = true;
-          c.classList.add(c === card ? 'chosen' : 'rejected');
-        });
-        sfx.pick();
-        const p = center(card);
-        this.fx.stars(p.x, p.y, 30, '#ffd34d');
-        this.fx.ring(p.x, p.y, '#fff', 200);
-        if (replaceUid != null) {
-          const old = this.el.items.querySelector<HTMLElement>(`[data-uid="${replaceUid}"]`);
-          if (old) {
-            const q = center(old);
-            this.fx.sparks(q.x, q.y, 30, '#ff4d6d', 8);
-            old.classList.add('removed');
-          }
-        }
-        g.acquire(def, replaceUid);
-        await wait(650);
-        this.renderItems(true);
-        this.renderHUD();
-        for (const m of g.messages.splice(0)) this.toast(m);
-        await finish();
-      };
-
       screen.addEventListener('click', async (ev) => {
         if (locked) return;
-        const target = ev.target as HTMLElement;
-        if (target.closest('[data-act="skip"]')) {
+        const t = ev.target as HTMLElement;
+        const act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
+        if (act === 'close') {
           locked = true;
-          sfx.deselect();
-          cards.forEach((c) => c.classList.add('rejected'));
-          await wait(300);
-          await finish();
+          sfx.click();
+          screen.classList.add('out');
+          await wait(250);
+          screen.remove();
+          resolve();
           return;
         }
-        const card = target.closest<HTMLButtonElement>('.item-card');
-        if (!card || card.disabled) return;
-        const def: ItemDef = choices[Number(card.dataset.i)];
-        if (!g.slotsFull) return take(card, def);
-
-        // スロット満杯: 手放すアイテムを選ばせる
+        if (act === 'reroll') {
+          if (!g.canReroll()) return sfx.deny();
+          g.reroll();
+          this.save();
+          sfx.whoosh();
+          this.renderHUD();
+          render();
+          return;
+        }
+        const card = t.closest<HTMLElement>('.item-card[data-row]');
+        if (!card || !card.classList.contains('revealed')) return;
+        const row = card.dataset.row as 'stock' | 'consume';
+        const i = Number(card.dataset.i);
+        if (!g.canBuy(i, row)) {
+          sfx.deny();
+          card.animate([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'none' }], { duration: 200 });
+          this.toast('チケットが足りない!');
+          return;
+        }
         locked = true;
-        sfx.click();
-        const uid = await this.chooseReplacement(screen, def);
+        const p = center(card);
+        if (row === 'consume') {
+          const msg = g.buyConsumable(i);
+          sfx.consume();
+          flash('#7cff6b', 300, 0.35);
+          this.fx.stars(p.x, p.y, 30, '#7cff6b');
+          this.fx.ring(p.x, p.y, '#7cff6b', 180);
+          card.classList.add('chosen');
+          this.toast(msg);
+        } else {
+          const def = g.shop[i]!;
+          let replaceUid: number | undefined;
+          if (g.slotsFull) {
+            sfx.click();
+            const uid = await this.chooseReplacement(screen, def);
+            if (uid == null) {
+              locked = false;
+              return;
+            }
+            replaceUid = uid;
+            this.el.items.querySelector<HTMLElement>(`[data-uid="${uid}"]`)?.classList.add('removed');
+          }
+          const { refund } = g.buy(i, replaceUid);
+          sfx.pick();
+          this.fx.stars(p.x, p.y, 30, '#ffd34d');
+          this.fx.ring(p.x, p.y, '#fff', 200);
+          card.classList.add('chosen');
+          if (refund) this.toast(`下取り +${refund} 🎫`);
+        }
+        this.save();
+        await wait(600);
+        this.renderItems(true);
+        this.renderHUD();
+        this.renderPaytable();
+        render();
         locked = false;
-        if (uid != null) await take(card, def, uid);
       });
     });
   }
@@ -677,14 +1026,14 @@ export class App {
     panel.innerHTML = `
       <div class="rp-box">
         <h3>スロットが満杯!</h3>
-        <p><b>${incoming.icon} ${incoming.name}</b> と入れ替えるアイテムを選べ</p>
+        <p><b>${incoming.icon} ${incoming.name}</b> と入れ替えるアイテムを選べ<br><small>手放したアイテムは半額で下取り</small></p>
         <div class="rp-list">
           ${g.items
             .map((inst) => {
               const d = getItemDef(inst.defId);
               return `<button class="rp-item rarity-${d.rarity}" data-uid="${inst.uid}">
                 <span class="rp-icon">${d.icon}</span>
-                <span class="rp-text"><b>${d.name}</b><small>${describeItem(d, inst)}</small></span>
+                <span class="rp-text"><b>${d.name} <em>+${Math.floor(priceOf(d) / 2)}🎫</em></b><small>${describeItem(d, inst)}</small></span>
               </button>`;
             })
             .join('')}
@@ -709,21 +1058,14 @@ export class App {
     });
   }
 
-  private slotsHtml(): string {
-    const g = this.game;
-    const filled = g.items.map((inst) => {
-      const d = getItemDef(inst.defId);
-      return `<div class="item rarity-${d.rarity}" data-uid="${inst.uid}">${d.icon}</div>`;
-    });
-    const empty = Array.from({ length: Math.max(0, g.itemSlots - g.items.length) }, () => '<div class="item empty"></div>');
-    return [...filled, ...empty].join('');
-  }
-
   // ============================================================
   // ゲームオーバー
   // ============================================================
   private async gameOver() {
     const g = this.game;
+    this.busy = true;
+    this.updateControls();
+    this.clearSave();
     sfx.gameOver();
     vibrate([200, 100, 300]);
     document.body.classList.remove('last-game');
@@ -731,19 +1073,25 @@ export class App {
     await wait(1400);
     const prev = this.loadBest();
     const newRecord = !prev || g.stage > prev.stage || (g.stage === prev.stage && g.coins > prev.coins);
-    if (newRecord) localStorage.setItem('hp.best', JSON.stringify({ stage: g.stage, coins: g.coins, date: new Date().toISOString() }));
+    if (newRecord) {
+      try {
+        localStorage.setItem(BEST_KEY, JSON.stringify({ stage: g.stage, coins: g.coins, date: new Date().toISOString() }));
+      } catch { /* 保存できない環境 */ }
+    }
     const s = g.stats;
+    const reason = g.bankrupt ? '破産… コインが尽きた' : 'ノルマ未達…';
     const screen = document.createElement('div');
     screen.className = 'screen over-screen';
     screen.innerHTML = `
-      <h1 class="glitch" data-text="GAME OVER">GAME OVER</h1>
+      <h1 class="glitch">GAME OVER</h1>
+      <div class="over-reason">${reason}</div>
       ${newRecord ? '<div class="record">🏆 NEW RECORD!</div>' : ''}
       <div class="over-stage">STAGE <b>${g.stage}</b></div>
       <div class="over-coins">🪙 ${fmt(g.coins)}</div>
       <div class="over-stats">
-        <div><small>最高ハンド</small><b>${s.bestHandType ? HANDS[s.bestHandType].name : '-'}</b><span>${fmt(s.bestHandScore)}</span></div>
+        <div><small>最高配当</small><b>${s.bestHandType ? HANDS[s.bestHandType].name : '-'}</b><span>${fmt(s.bestHandScore)}</span></div>
+        <div><small>最大BET</small><b>${fmt(s.maxBet)}</b><span>${s.gamesPlayed} ゲーム</span></div>
         <div><small>最大フィーバー</small><b>×${s.maxFever.toFixed(2)}</b><span>${s.maxStreak} 連続</span></div>
-        <div><small>プレイ数</small><b>${s.handsPlayed}</b><span>ハンド</span></div>
       </div>
       <div class="over-items">${g.items.map((i) => getItemDef(i.defId).icon).join(' ') || '<small>アイテムなし</small>'}</div>
       <div class="over-btns">
@@ -782,9 +1130,33 @@ export class App {
     };
   }
 
+  // ============================================================
+  // 保存 (localStorage)
+  // ============================================================
+  private save() {
+    if (!this.game) return;
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(this.game.toJSON()));
+    } catch { /* プライベートモード等 */ }
+  }
+
+  private loadSave(): SaveData | null {
+    try {
+      return JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null');
+    } catch {
+      return null;
+    }
+  }
+
+  private clearSave() {
+    try {
+      localStorage.removeItem(SAVE_KEY);
+    } catch { /* noop */ }
+  }
+
   private loadBest(): BestRecord | null {
     try {
-      return JSON.parse(localStorage.getItem('hp.best') ?? 'null');
+      return JSON.parse(localStorage.getItem(BEST_KEY) ?? 'null');
     } catch {
       return null;
     }
@@ -793,19 +1165,26 @@ export class App {
   // ============================================================
   // 描画
   // ============================================================
+  private renderAll() {
+    this.renderItems();
+    this.renderHUD();
+    this.renderPaytable();
+    this.renderBet();
+  }
+
   private renderHUD() {
     const g = this.game;
     this.el.stage.textContent = String(g.stage);
     this.el.quota.textContent = fmt(g.quota);
-    this.el.hands.innerHTML = `${g.handsLeft}<small>/${g.modifiers.hands}</small>`;
-    this.el.discards.textContent = String(g.discardsLeft);
-    this.el.hands.parentElement!.classList.toggle('danger', g.handsLeft <= 1);
-    document.body.classList.toggle('last-game', g.handsLeft === 1 && g.coins < g.quota);
+    this.el.games.innerHTML = `${g.gamesLeft}<small>/${g.modifiers.games}</small>`;
+    this.el.games.parentElement!.classList.toggle('danger', g.gamesLeft <= 1);
+    this.el.tickets.textContent = `🎫 ${g.tickets}`;
     this.el.fever.textContent = `×${g.fever.toFixed(2)}`;
     this.el.streak.textContent = g.streak > 0 ? `🔥${g.streak}` : '';
     const heat = g.streak >= 10 ? 3 : g.streak >= 6 ? 2 : g.streak >= 3 ? 1 : 0;
     this.el.feverBox.dataset.heat = String(heat);
     document.body.dataset.heat = String(heat);
+    document.body.classList.toggle('last-game', g.gamesLeft === 1 && g.coins < g.quota);
     this.setCoins(this.displayedCoins);
   }
 
@@ -813,7 +1192,7 @@ export class App {
     const g = this.game;
     this.displayedCoins = v;
     this.el.coins.textContent = fmt(v);
-    const ratio = Math.max(0, Math.min(1, (v - g.prevQuota) / Math.max(1, g.quota - g.prevQuota)));
+    const ratio = Math.max(0, Math.min(1, v / Math.max(1, g.quota)));
     this.el.quotaFill.style.width = `${ratio * 100}%`;
     this.el.quotaBar.classList.toggle('full', v >= g.quota);
     this.el.quotaBar.classList.toggle('near', ratio >= 0.75 && v < g.quota);
@@ -821,111 +1200,29 @@ export class App {
     this.el.quotaRest.textContent = rest > 0 ? `あと ${fmt(rest)}` : 'CLEAR!';
   }
 
-  private setFormula(base: number, mult: number) {
+  private setFormula(base: number, mult: number | null) {
     this.el.base.textContent = fmt(base);
-    this.el.mult.textContent = fmtMult(mult);
+    this.el.mult.textContent = mult == null ? '?' : fmtMult(Math.round(mult * 100) / 100);
   }
 
-  private resetBoard() {
-    this.el.feverX.className = 'fever-x';
-    this.el.feverX.textContent = '';
-    this.updatePreview();
+  private renderPaytable(highlight?: string, win = false) {
+    const g = this.game;
+    this.el.paytable.innerHTML = PAY_HANDS.map((t) => {
+      const pay = g.payFor(t);
+      const boosted = g.handMul[t] > 1.0001;
+      const cls = [t === highlight ? 'on' : '', t === highlight && win ? 'win' : '', boosted ? 'boosted' : ''].join(' ');
+      return `<div class="pt-row ${cls}" data-type="${t}"><span>${SHORT_NAME[t] ?? HANDS[t].name}</span><b>×${fmtMult(Math.round(pay * 100) / 100)}</b></div>`;
+    }).join('');
   }
 
   private updatePreview() {
     const g = this.game;
+    if (g.phase !== 'draw' || g.hand.length !== CONFIG.handSize) return;
+    const { type } = evaluateHand(g.hand);
     const hn = this.el.handName;
-    hn.className = 'hand-name';
-    if (!this.selected.length) {
-      hn.textContent = 'カードを選んで役を作れ';
-      hn.classList.add('dim');
-      this.setFormula(0, 0);
-    } else {
-      const cards = this.selected.map((id) => g.hand.find((c) => c.id === id)).filter((c): c is Card => !!c);
-      const { type } = evaluateHand(cards);
-      const lv = g.handLevels[type];
-      hn.textContent = `${HANDS[type].name}${lv > 1 ? ` Lv.${lv}` : ''}`;
-      hn.classList.add('preview', `tier-${HANDS[type].tier}`);
-      this.setFormula(handBase(type, lv), handMult(type, lv));
-    }
-    this.updateControls();
-  }
-
-  private updateControls() {
-    const g = this.game;
-    const n = this.selected.length;
-    this.el.btnPlay.disabled = this.busy || !g?.canPlay(n);
-    this.el.btnDiscard.disabled = this.busy || !g?.canDiscard(n);
-    this.el.btnPlay.classList.toggle('ready', !this.el.btnPlay.disabled);
-  }
-
-  private makeCard(c: Card): HTMLElement {
-    const el = document.createElement('div');
-    const face = c.rank >= 11 && c.rank <= 13;
-    el.className = `card suit-${c.suit}${face ? ' face' : ''}${c.rank === 14 ? ' ace' : ''}`;
-    el.dataset.id = c.id;
-    const r = rankLabel(c.rank);
-    const s = SUIT_SYMBOL[c.suit];
-    el.innerHTML = `
-      <div class="c-corner"><b>${r}</b><i>${s}</i></div>
-      <div class="c-center">${face ? `<span class="glyph">${FACE_GLYPH[c.rank]}</span>` : s}</div>
-      <div class="c-corner br"><b>${r}</b><i>${s}</i></div>`;
-    return el;
-  }
-
-  /** 手札を描画。既存カードは FLIP で滑らかに移動、新規カードは配られる演出 */
-  private renderHand(dealt: Card[] = []) {
-    const container = this.el.hand;
-    const hand = this.game.hand;
-    const before = new Map<string, DOMRect>();
-    this.cardEls.forEach((el, id) => before.set(id, el.getBoundingClientRect()));
-    const ids = new Set(hand.map((c) => c.id));
-    this.cardEls.forEach((el, id) => {
-      if (!ids.has(id)) {
-        el.remove();
-        this.cardEls.delete(id);
-      }
-    });
-    const n = hand.length;
-    container.style.setProperty('--n', String(Math.max(8, n)));
-    hand.forEach((c, i) => {
-      let el = this.cardEls.get(c.id);
-      if (!el) {
-        el = this.makeCard(c);
-        this.cardEls.set(c.id, el);
-      }
-      el.style.setProperty('--i', String(i));
-      el.style.setProperty('--off', String(i - (n - 1) / 2));
-      el.classList.toggle('selected', this.selected.includes(c.id));
-      container.appendChild(el);
-    });
-    const dealtIds = new Set(dealt.map((c) => c.id));
-    const cr = container.getBoundingClientRect();
-    let k = 0;
-    hand.forEach((c) => {
-      const el = this.cardEls.get(c.id)!;
-      const after = el.getBoundingClientRect();
-      if (dealtIds.has(c.id)) {
-        const idx = k++;
-        const dx = cr.right - after.left + 60;
-        const dy = -140;
-        el.animate(
-          [
-            { transform: `translate(${dx}px, ${dy}px) rotate(-200deg) scale(.4)`, opacity: 0 },
-            { transform: 'translate(0,0) rotate(0) scale(1)', opacity: 1 },
-          ],
-          { duration: 420 / settings.speed, delay: (idx * 60) / settings.speed, easing: 'cubic-bezier(.2,.9,.3,1.2)', fill: 'backwards', composite: 'add' },
-        );
-        setTimeout(() => sfx.deal(idx), (idx * 60) / settings.speed);
-      } else {
-        const b = before.get(c.id);
-        if (b && (b.left !== after.left || b.top !== after.top)) {
-          el.animate([{ transform: `translate(${b.left - after.left}px, ${b.top - after.top}px)` }, { transform: 'translate(0,0)' }], {
-            duration: 260 / settings.speed, easing: 'cubic-bezier(.2,.9,.3,1.1)', composite: 'add',
-          });
-        }
-      }
-    });
+    hn.className = `hand-name preview tier-${HANDS[type].tier}`;
+    hn.innerHTML = `${type === 'HIGH_CARD' ? 'ノーペア' : HANDS[type].name}<small>${g.drawsLeft > 0 ? '残すカードをタップして HOLD → DRAW' : ''}</small>`;
+    this.renderPaytable(type);
   }
 
   private renderItems(animateNew = false) {
@@ -942,6 +1239,16 @@ export class App {
     }
   }
 
+  private slotsHtml(): string {
+    const g = this.game;
+    const filled = g.items.map((inst) => {
+      const d = getItemDef(inst.defId);
+      return `<div class="item rarity-${d.rarity}" data-uid="${inst.uid}">${d.icon}</div>`;
+    });
+    const empty = Array.from({ length: Math.max(0, g.itemSlots - g.items.length) }, () => '<div class="item empty"></div>');
+    return [...filled, ...empty].join('');
+  }
+
   private showItemTip(target: HTMLElement) {
     const itemEl = target.closest<HTMLElement>('[data-uid]');
     if (!itemEl) return;
@@ -949,7 +1256,7 @@ export class App {
     if (!inst) return;
     const d = getItemDef(inst.defId);
     const t = this.el.tooltip;
-    t.innerHTML = `<div class="tt-head rarity-${d.rarity}"><span>${d.icon} ${d.name}</span><small>${RARITY_LABEL[d.rarity]}</small></div><div>${describeItem(d, inst)}</div>`;
+    t.innerHTML = `<div class="tt-head"><span>${d.icon} ${d.name}</span><small>${RARITY_LABEL[d.rarity]}</small></div><div>${describeItem(d, inst)}</div>`;
     const r = itemEl.getBoundingClientRect();
     t.style.left = `${Math.min(innerWidth - 250, Math.max(10, r.left + r.width / 2 - 120))}px`;
     t.style.top = `${r.bottom + 8}px`;

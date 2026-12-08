@@ -1,7 +1,7 @@
-import { createDeck, sortCards, type Card } from './cards';
-import { CONFIG, quotaFor } from './config';
+import { createDeck, SUITS, type Card, type Suit } from './cards';
+import { CONFIG, quotaFor, slotsAt } from './config';
 import { HAND_TYPES, HANDS, type HandType } from './hands';
-import { getItemDef, rollItemChoices, type ItemDef, type ItemInstance, type Modifiers } from './items';
+import { getItemDef, priceOf, rollItemChoices, type ItemDef, type ItemInstance, type Modifiers } from './items';
 import { Rng } from './rng';
 import { computeScore, type ScoreResult } from './scoring';
 
@@ -9,31 +9,56 @@ export interface RunStats {
   bestHandScore: number;
   bestHandType: HandType | null;
   maxStreak: number;
-  handsPlayed: number;
+  gamesPlayed: number;
   maxFever: number;
+  maxBet: number;
+}
+
+export type Phase = 'bet' | 'draw';
+
+export interface ClearResult {
+  stages: number;
+  clearTickets: number;
+  unusedTickets: number;
+  slotsGained: number;
 }
 
 /**
- * ゲームの状態とルール。DOM には一切触れない (演出は UI 側が ScoreResult を再生する)。
- * coins は「累計コイン」。quotaFor(stage) 以上になるとステージクリア。
+ * ゲームの状態とルール (ファイブカードドローの一人用 = ビデオポーカー型)。DOM には一切触れない。
+ * 1ゲーム: ベット → 5枚配る → HOLD 以外を交換 → 役で配当
+ * coins は所持コイン (累計で持ち越し)。quotaFor(stage) 以上になるとステージクリア。
  */
 export class Game {
   readonly seed: number;
   readonly rng: Rng;
   stage = 1;
-  coins = 0;
-  handsLeft = 0;
-  discardsLeft = 0;
+  coins: number = CONFIG.startCoins;
+  tickets = 0;
+  gamesLeft = 0;
+  drawsLeft = 0;
+  phase: Phase = 'bet';
+  bet = 0;
   deck: Card[] = [];
   hand: Card[] = [];
   items: ItemInstance[] = [];
-  handLevels = Object.fromEntries(HAND_TYPES.map((t) => [t, 1])) as Record<HandType, number>;
+  /** ショップ: ストック型の棚と即時消費型の棚 (売り切れは null) */
+  shop: (ItemDef | null)[] = [];
+  shopConsumables: (ItemDef | null)[] = [];
+  /** ショップの品揃えが更新された (UIでめくる演出をする) */
+  shopFresh = false;
+  /** 役ごとの払い戻し強化倍率 (即時消費アイテムで上昇) */
+  handMul = Object.fromEntries(HAND_TYPES.map((t) => [t, 1])) as Record<HandType, number>;
+  /** スートの配られやすさ (+0.05 = 確率 +5%ポイント) */
+  suitBonus = Object.fromEntries(SUITS.map((x) => [x, 0])) as Record<Suit, number>;
+  /** 次のゲームの払い戻し倍率 (即時消費アイテム。勝負で消費) */
+  nextPayMul = 1;
+  /** スートごとの倍率 (役に含まれていたとき) */
+  suitMul = Object.fromEntries(SUITS.map((x) => [x, 1])) as Record<Suit, number>;
   playCounts = Object.fromEntries(HAND_TYPES.map((t) => [t, 0])) as Record<HandType, number>;
   streak = 0;
-  sortMode: 'rank' | 'suit' = 'rank';
-  stats: RunStats = { bestHandScore: 0, bestHandType: null, maxStreak: 0, handsPlayed: 0, maxFever: 1 };
+  stats: RunStats = { bestHandScore: 0, bestHandType: null, maxStreak: 0, gamesPlayed: 0, maxFever: 1, maxBet: 0 };
   messages: string[] = [];
-  private nextUid = 1;
+  nextUid = 1;
 
   constructor(seed: number) {
     this.seed = seed;
@@ -42,13 +67,15 @@ export class Game {
 
   get quota(): number { return quotaFor(this.stage); }
   get prevQuota(): number { return this.stage === 1 ? 0 : quotaFor(this.stage - 1); }
+  get itemSlots(): number { return slotsAt(this.stage); }
+  get slotsFull(): boolean { return this.items.length >= this.itemSlots; }
 
   get modifiers(): Modifiers {
     const m: Modifiers = {
-      handSize: CONFIG.handSize,
-      hands: CONFIG.handsPerStage,
-      discards: CONFIG.discardsPerStage,
+      games: CONFIG.gamesPerStage,
+      draws: CONFIG.drawsPerGame,
       feverStepMul: 1,
+      ticketsPerGame: CONFIG.ticketsPerGame,
     };
     for (const inst of this.items) getItemDef(inst.defId).modify?.(m, inst);
     return m;
@@ -58,13 +85,15 @@ export class Game {
 
   log(msg: string) { this.messages.push(msg); }
 
+  /** 役の現在の払い戻し倍率 */
+  payFor(type: HandType): number { return HANDS[type].pay * this.handMul[type]; }
+
   /** ステージ開始。アイテム由来のコイン獲得を返す */
   startStage(): { uid: number; coins: number }[] {
-    const m = this.modifiers;
-    this.handsLeft = m.hands;
-    this.discardsLeft = m.discards;
-    this.deck = this.rng.shuffle(createDeck());
+    this.gamesLeft = this.modifiers.games;
+    this.phase = 'bet';
     this.hand = [];
+    this.restock();
     const gains: { uid: number; coins: number }[] = [];
     for (const inst of this.items) {
       const c = getItemDef(inst.defId).onStageStart?.(this, inst);
@@ -76,87 +105,164 @@ export class Game {
     return gains;
   }
 
-  /** 手札を上限まで補充し、新しく引いたカードを返す */
-  draw(): Card[] {
-    const drawn: Card[] = [];
-    const size = this.modifiers.handSize;
-    while (this.hand.length < size && this.deck.length > 0) {
-      const c = this.deck.pop()!;
-      this.hand.push(c);
-      drawn.push(c);
+  // ---------------- 1ゲームの流れ ----------------
+  clampBet(v: number): number {
+    return Math.max(CONFIG.minBet, Math.min(Math.floor(this.coins), Math.floor(v)));
+  }
+
+  canDeal(bet: number): boolean {
+    return this.phase === 'bet' && this.gamesLeft > 0 && bet >= CONFIG.minBet && bet <= this.coins;
+  }
+
+  /** 掛け金を払って5枚配る */
+  deal(bet: number): Card[] {
+    if (!this.canDeal(bet)) throw new Error('cannot deal');
+    bet = Math.floor(bet);
+    this.coins -= bet;
+    this.bet = bet;
+    this.stats.maxBet = Math.max(this.stats.maxBet, bet);
+    this.deck = this.rng.shuffle(createDeck());
+    this.hand = Array.from({ length: CONFIG.handSize }, () => this.drawOne());
+    this.drawsLeft = this.modifiers.draws;
+    this.phase = 'draw';
+    return [...this.hand];
+  }
+
+  /**
+   * 山札から1枚引く。スート強化が無ければ普通に一番上。
+   * 強化があれば「スートを確率で選ぶ → そのスートの一番上」。
+   * 確率 p_s = 25% + b_s − (他スートのボーナス合計)/3 … 強化したスートはちょうど +b_s ポイント、
+   * 他の3スートが均等に下がる (合計は常に100%)。残っていないスートは除外して正規化。
+   */
+  private drawOne(): Card {
+    const hasBonus = SUITS.some((x) => this.suitBonus[x] > 0);
+    if (!hasBonus) return this.deck.pop()!;
+    const avail = SUITS.filter((x) => this.deck.some((c) => c.suit === x));
+    const total = SUITS.reduce((a, x) => a + this.suitBonus[x], 0);
+    const weights = avail.map((x) => Math.max(0, 0.25 + this.suitBonus[x] - (total - this.suitBonus[x]) / 3));
+    let r = this.rng.next() * weights.reduce((a, b) => a + b, 0);
+    let suit = avail[avail.length - 1];
+    for (let k = 0; k < avail.length; k++) {
+      r -= weights[k];
+      if (r < 0) { suit = avail[k]; break; }
     }
-    this.sortHand();
-    return drawn;
+    for (let k = this.deck.length - 1; k >= 0; k--) {
+      if (this.deck[k].suit === suit) return this.deck.splice(k, 1)[0];
+    }
+    return this.deck.pop()!;
   }
 
-  sortHand() { sortCards(this.hand, this.sortMode); }
-
-  private take(ids: string[]): Card[] {
-    const set = new Set(ids);
-    const taken = this.hand.filter((c) => set.has(c.id));
-    this.hand = this.hand.filter((c) => !set.has(c.id));
-    return taken;
+  /** HOLD 以外を交換。位置は保ったまま。交換されたカードを index 付きで返す */
+  draw(heldIds: Iterable<string>): { index: number; card: Card }[] {
+    if (this.phase !== 'draw' || this.drawsLeft <= 0) return [];
+    const held = new Set(heldIds);
+    this.drawsLeft--;
+    const replaced: { index: number; card: Card }[] = [];
+    this.hand = this.hand.map((c, index) => {
+      if (held.has(c.id)) return c;
+      const card = this.drawOne();
+      replaced.push({ index, card });
+      return card;
+    });
+    return replaced;
   }
 
-  canDiscard(n: number) { return this.discardsLeft > 0 && n > 0 && n <= CONFIG.maxSelect; }
-  canPlay(n: number) { return this.handsLeft > 0 && n > 0 && n <= CONFIG.maxSelect; }
-
-  discard(ids: string[]): Card[] {
-    if (!this.canDiscard(ids.length)) return [];
-    this.discardsLeft--;
-    return this.take(ids);
-  }
-
-  /** プレイを確定。コインはこの時点でモデルに加算される */
-  play(ids: string[]): { played: Card[]; result: ScoreResult } {
-    if (!this.canPlay(ids.length)) throw new Error('cannot play');
-    // 選択順ではなく手札の並び順で処理 (演出が左→右になる)
-    const order = new Map(this.hand.map((c, i) => [c.id, i]));
-    const played = this.take(ids).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
-    this.handsLeft--;
-    const result = computeScore(this, played);
+  /** 勝負。配当を払い、チケットを渡す */
+  settle(): { result: ScoreResult; tickets: number } {
+    if (this.phase !== 'draw') throw new Error('not in draw phase');
+    const result = computeScore(this, this.hand, this.bet);
+    this.nextPayMul = 1;
     this.coins += result.total;
     this.streak = result.newStreak;
+    this.gamesLeft--;
+    this.phase = 'bet';
     this.playCounts[result.type]++;
+    const tickets = this.modifiers.ticketsPerGame;
+    this.tickets += tickets;
     const s = this.stats;
-    s.handsPlayed++;
+    s.gamesPlayed++;
     s.maxStreak = Math.max(s.maxStreak, this.streak);
     s.maxFever = Math.max(s.maxFever, result.fever);
     if (result.total > s.bestHandScore) {
       s.bestHandScore = result.total;
       s.bestHandType = result.type;
     }
-    return { played, result };
+    return { result, tickets };
   }
 
-  /** ノルマを超えた分だけステージを進め、クリアした数を返す (1手で複数クリアもあり得る) */
-  advanceClearedStages(): number {
-    let n = 0;
-    while (this.coins >= this.quota) {
+  /** ノルマを超えた分だけステージを進める (1ゲームで複数クリアもあり得る) */
+  advanceClearedStages(): ClearResult {
+    const slotsBefore = this.itemSlots;
+    let stages = 0;
+    // quota が Infinity になる (≒ステージ1500超) まで。コインが Infinity に達しても無限ループしない
+    while (this.coins >= this.quota && Number.isFinite(this.quota)) {
       this.stage++;
-      n++;
+      stages++;
     }
-    return n;
+    const clearTickets = stages * CONFIG.ticketsPerClear;
+    const unusedTickets = stages > 0 ? this.gamesLeft * CONFIG.ticketsPerUnusedGame : 0;
+    this.tickets += clearTickets + unusedTickets;
+    return { stages, clearTickets, unusedTickets, slotsGained: this.itemSlots - slotsBefore };
   }
+
+  get bankrupt(): boolean { return this.coins < CONFIG.minBet; }
 
   get isOver(): boolean {
-    return this.handsLeft <= 0 && this.coins < this.quota;
+    return this.phase === 'bet' && this.coins < this.quota && (this.gamesLeft <= 0 || this.bankrupt);
   }
 
-  rollItems(): ItemDef[] {
-    return rollItemChoices(this.rng, this.items, CONFIG.itemChoices);
+  // ---------------- ショップ ----------------
+  restock() {
+    this.shop = rollItemChoices(this.rng, this.items, CONFIG.shopSize, 'stock');
+    this.shopConsumables = rollItemChoices(this.rng, this.items, CONFIG.shopConsumables, 'consume');
+    this.shopFresh = true;
   }
 
-  get itemSlots(): number { return CONFIG.itemSlots; }
-  get slotsFull(): boolean { return this.items.length >= this.itemSlots; }
+  private shelf(row: 'stock' | 'consume') { return row === 'stock' ? this.shop : this.shopConsumables; }
+
+  canReroll(): boolean { return this.tickets >= CONFIG.rerollCost; }
+
+  reroll() {
+    if (!this.canReroll()) return;
+    this.tickets -= CONFIG.rerollCost;
+    this.restock();
+  }
+
+  canBuy(index: number, row: 'stock' | 'consume' = 'stock'): boolean {
+    const def = this.shelf(row)[index];
+    return !!def && this.tickets >= priceOf(def);
+  }
+
+  /** 即時消費アイテムを購入して即使用。表示用メッセージを返す */
+  buyConsumable(index: number): string {
+    const def = this.shopConsumables[index];
+    if (!def || !this.canBuy(index, 'consume')) throw new Error('cannot buy');
+    this.tickets -= priceOf(def);
+    this.shopConsumables[index] = null;
+    return def.onUse?.(this) ?? '';
+  }
+
+  /** 購入。スロット満杯なら replaceUid と入れ替え (手放した方は半額返金) */
+  buy(index: number, replaceUid?: number): { inst: ItemInstance; refund: number } {
+    const def = this.shop[index];
+    if (!def || !this.canBuy(index, 'stock')) throw new Error('cannot buy');
+    let refund = 0;
+    if (replaceUid != null) {
+      const old = this.items.find((i) => i.uid === replaceUid);
+      if (old) refund = Math.floor(priceOf(getItemDef(old.defId)) / 2);
+      this.removeItem(replaceUid);
+    }
+    if (this.slotsFull) throw new Error('item slots full');
+    this.tickets += refund - priceOf(def);
+    this.shop[index] = null;
+    return { inst: this.acquire(def), refund };
+  }
 
   removeItem(uid: number) {
     this.items = this.items.filter((i) => i.uid !== uid);
   }
 
-  /** アイテムを取得。スロット満杯なら replaceUid のアイテムと入れ替える */
-  acquire(def: ItemDef, replaceUid?: number): ItemInstance {
-    if (replaceUid != null) this.removeItem(replaceUid);
+  acquire(def: ItemDef): ItemInstance {
     if (this.slotsFull) throw new Error('item slots full');
     const inst: ItemInstance = { uid: this.nextUid++, defId: def.id, data: {} };
     this.items.push(inst);
@@ -164,8 +270,75 @@ export class Game {
     return inst;
   }
 
-  mostPlayedHand(): HandType | null {
-    const t = [...HAND_TYPES].sort((a, b) => this.playCounts[b] - this.playCounts[a] || HANDS[b].tier - HANDS[a].tier)[0];
-    return this.playCounts[t] > 0 ? t : null;
+  // ---------------- セーブ / ロード ----------------
+  toJSON(): SaveData {
+    return {
+      v: SAVE_VERSION,
+      seed: this.seed,
+      rng: this.rng.state,
+      stage: this.stage, coins: this.coins, tickets: this.tickets,
+      gamesLeft: this.gamesLeft, drawsLeft: this.drawsLeft, phase: this.phase, bet: this.bet,
+      deck: this.deck, hand: this.hand, items: this.items,
+      shop: this.shop.map((d) => d?.id ?? null),
+      shopConsumables: this.shopConsumables.map((d) => d?.id ?? null),
+      handMul: this.handMul, suitMul: this.suitMul, suitBonus: this.suitBonus, nextPayMul: this.nextPayMul, playCounts: this.playCounts,
+      streak: this.streak, stats: this.stats, nextUid: this.nextUid,
+    };
+  }
+
+  static fromJSON(d: SaveData): Game {
+    if (d.v !== SAVE_VERSION) throw new Error('save version mismatch');
+    const g = new Game(d.seed);
+    g.rng.state = d.rng;
+    Object.assign(g, {
+      stage: d.stage, coins: d.coins, tickets: d.tickets, gamesLeft: d.gamesLeft, drawsLeft: d.drawsLeft,
+      phase: d.phase, bet: d.bet, deck: d.deck, hand: d.hand, items: d.items,
+      handMul: { ...g.handMul, ...d.handMul }, suitMul: { ...g.suitMul, ...d.suitMul },
+      suitBonus: { ...g.suitBonus, ...(d.suitBonus ?? {}) }, nextPayMul: d.nextPayMul ?? 1,
+      playCounts: { ...g.playCounts, ...d.playCounts }, streak: d.streak, stats: { ...g.stats, ...d.stats },
+      shopFresh: false,
+    });
+    g.nextUid = d.nextUid;
+    const def = (id: string | null) => (id ? ITEM_LOOKUP(id) : null);
+    g.shop = d.shop.map(def);
+    g.shopConsumables = d.shopConsumables.map(def);
+    return g;
+  }
+}
+
+export const SAVE_VERSION = 1;
+
+export interface SaveData {
+  v: number;
+  seed: number;
+  rng: number;
+  stage: number;
+  coins: number;
+  tickets: number;
+  gamesLeft: number;
+  drawsLeft: number;
+  phase: Phase;
+  bet: number;
+  deck: Card[];
+  hand: Card[];
+  items: ItemInstance[];
+  shop: (string | null)[];
+  shopConsumables: (string | null)[];
+  handMul: Record<HandType, number>;
+  suitMul: Record<Suit, number>;
+  suitBonus?: Record<Suit, number>;
+  nextPayMul?: number;
+  playCounts: Record<HandType, number>;
+  streak: number;
+  stats: RunStats;
+  nextUid: number;
+}
+
+/** 削除されたアイテムIDを含む古いセーブでも落ちないように */
+function ITEM_LOOKUP(id: string): ItemDef | null {
+  try {
+    return getItemDef(id);
+  } catch {
+    return null;
   }
 }
