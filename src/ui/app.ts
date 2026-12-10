@@ -416,6 +416,18 @@ export class App {
     const editable = this.canEditBet();
     e.betPanel.classList.toggle('locked', !editable);
     e.betPanel.querySelectorAll<HTMLButtonElement>('button').forEach((b) => (b.disabled = !editable));
+    // カード選択中: DEAL 時の額より下げる操作・上限を超える操作は押せなくする
+    const allInBtn = e.betPanel.querySelector<HTMLButtonElement>('[data-ratio="1"]')!;
+    allInBtn.textContent = g.phase === 'draw' ? 'MAX' : 'ALL IN';
+    if (g.phase === 'draw' && editable) {
+      const { min, max } = g.raiseRange;
+      e.betPanel.querySelector<HTMLButtonElement>('#bet-down')!.disabled = g.bet <= min;
+      e.betPanel.querySelector<HTMLButtonElement>('#bet-up')!.disabled = g.bet >= max;
+      e.betPanel.querySelectorAll<HTMLButtonElement>('[data-ratio]').forEach((b) => {
+        const target = Math.min(max, Math.floor((g.bet + g.coins) * Number(b.dataset.ratio)));
+        b.disabled = target <= min && Number(b.dataset.ratio) < 1;
+      });
+    }
     if (bet) {
       e.btnMain.textContent = 'DEAL';
       e.btnSub.textContent = '🎫 SHOP';

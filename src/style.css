@@ -528,3 +528,4 @@ body.flatline #app { filter: grayscale(.9); transition: filter .3s; }
 .pick-slots .item[data-uid] { cursor: pointer; }
 .num-wrap { position: relative; }
 .raise-note { position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: 2px; white-space: nowrap; font-size: 10px; font-weight: 800; color: var(--gold); text-shadow: 0 1px 2px #000; }
+.bet-panel button:disabled { opacity: .3; filter: grayscale(1); cursor: not-allowed; }
