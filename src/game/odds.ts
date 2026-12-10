@@ -225,3 +225,19 @@ export function handProfiles(game: Game, opts: { perType?: number; deals?: numbe
     return { type, dealt: dealtCount[type] / deals, pay: game.payFor(type), avg: sum / perType, min, max, items: hits };
   });
 }
+
+/**
+ * 「もしこうなったら」の比較用: 状態を複製した影武者に変更を加えてから計算する。
+ * 本体 (game) は一切書き換えない。
+ */
+export function whatIf(game: Game, apply: (shadow: Game) => void, opts?: { perType?: number; deals?: number }) {
+  const shadow = Object.create(game) as Game;
+  shadow.items = game.items.map((i) => ({ ...i, data: { ...i.data } }));
+  shadow.handMul = { ...game.handMul };
+  shadow.suitMul = { ...game.suitMul };
+  shadow.suitBonus = { ...game.suitBonus };
+  shadow.playCounts = { ...game.playCounts };
+  for (const k of ['coins', 'tickets', 'gamesLeft', 'streak', 'nextPayMul', 'nextUid'] as const) (shadow as unknown as Record<string, number>)[k] = game[k];
+  apply(shadow);
+  return { profiles: handProfiles(shadow, opts), rates: suitRates(shadow) };
+}

@@ -64,3 +64,25 @@ describe('item effects view', () => {
     expect(prof.FLUSH.dealt).toBeGreaterThan(0.004); // 通常 0.2% → ♥ が出やすいので増える
   });
 });
+
+describe('what-if compare and item order', () => {
+  it('previews a purchase without touching the game, and order changes the payout', async () => {
+    const { whatIf } = await import('./odds');
+    const { getItemDef } = await import('./items');
+    const g = new Game(9);
+    g.startStage();
+    g.items = [{ uid: 1, defId: 'goldenX', data: {} }, { uid: 2, defId: 'pairPro', data: {} }];
+    const before = JSON.stringify([g.items, g.handMul, g.suitBonus, g.tickets]);
+    const after = whatIf(g, (s) => getItemDef('boost_TWO_PAIR').onUse!(s), { perType: 20, deals: 200 });
+    expect(JSON.stringify([g.items, g.handMul, g.suitBonus, g.tickets])).toBe(before);
+    const two = after.profiles.find((p) => p.type === 'TWO_PAIR')!;
+    // (2×1.1) ×1.5 (goldenX) +1 (pairPro) = 4.3
+    expect(two.avg).toBeCloseTo(4.3, 6);
+    // 並び替え: pairPro を先にすると (2+1)×1.5 = 4.5
+    expect(g.moveItem(2, -1)).toBe(true);
+    expect(g.items.map((i) => i.defId)).toEqual(['pairPro', 'goldenX']);
+    const re = whatIf(g, () => {}, { perType: 20, deals: 200 }).profiles.find((p) => p.type === 'TWO_PAIR')!;
+    expect(re.avg).toBeCloseTo(4.5, 6);
+    expect(g.moveItem(2, -1)).toBe(false);
+  });
+});

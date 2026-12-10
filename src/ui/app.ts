@@ -6,7 +6,7 @@ import { describeItem, getItemDef, priceOf, RARITY_LABEL, sellValueOf, type Item
 import { parseSeed, randomSeed, seedToString } from '../game/rng';
 import type { ScoreResult, StepSource } from '../game/scoring';
 import { feverApplies } from '../game/scoring';
-import { bestDiscard, handProfiles, oddsFor, suitRates } from '../game/odds';
+import { bestDiscard, handProfiles, oddsFor, suitRates, whatIf, type HandProfile } from '../game/odds';
 import { fmt, fmtMult } from '../format';
 import { sfx } from '../fx/audio';
 import { center, flash, floatText, pop, settings, shake, tween, vibrate, wait } from '../fx/effects';
@@ -1091,6 +1091,7 @@ export class App {
               <div class="ic-name">${d.name}</div>
               <div class="ic-desc">${describeItem(d)}</div>
               <div class="ic-price">🎫 ${priceOf(d)}</div>
+              ${d.onUse && !/(boost_|suit_|deal_|studyNote)/.test(d.id) ? '' : `<span class="ic-compare" data-compare="${row}:${i}" title="買ったらどう変わるか (長押しでも開く)">📊</span>`}
             </div>
           </div>
         </button>`;
@@ -1145,6 +1146,30 @@ export class App {
 
     return new Promise((resolve) => {
       let locked = false;
+      // 長押しで比較を開く (指を離したときの click は購入にしない)
+      let suppressClick = false;
+      let pressTimer = 0;
+      screen.addEventListener('pointerdown', (ev) => {
+        suppressClick = false;
+        const card = (ev.target as HTMLElement).closest<HTMLElement>('.item-card[data-row].revealed');
+        if (!card || locked) return;
+        clearTimeout(pressTimer);
+        pressTimer = window.setTimeout(async () => {
+          const row = card.dataset.row as 'stock' | 'consume';
+          const d = (row === 'stock' ? g.shop : g.shopConsumables)[Number(card.dataset.i)];
+          if (!d || locked) return;
+          suppressClick = true;
+          vibrate(20);
+          locked = true;
+          await this.openCompare(d, row, screen);
+          locked = false;
+        }, 450);
+      });
+      const cancelPress = () => clearTimeout(pressTimer);
+      screen.addEventListener('pointerup', cancelPress);
+      screen.addEventListener('pointercancel', cancelPress);
+      screen.addEventListener('pointerleave', cancelPress);
+      screen.addEventListener('contextmenu', (ev) => ev.preventDefault());
       screen.addEventListener('click', async (ev) => {
         if (locked) return;
         const t = ev.target as HTMLElement;
@@ -1165,6 +1190,18 @@ export class App {
           sfx.whoosh();
           this.renderHUD();
           render();
+          return;
+        }
+        const cmp = t.closest<HTMLElement>('[data-compare]')?.dataset.compare;
+        if (cmp || suppressClick) {
+          suppressClick = false;
+          if (!cmp) return;
+          const [row, i] = cmp.split(':');
+          const d = (row === 'stock' ? g.shop : g.shopConsumables)[Number(i)];
+          if (!d) return;
+          locked = true;
+          await this.openCompare(d, row as 'stock' | 'consume', screen);
+          locked = false;
           return;
         }
         const owned = t.closest<HTMLElement>('.pick-slots [data-uid]');
@@ -1266,6 +1303,75 @@ export class App {
   }
 
   /** 所持アイテムの詳細。売却できる。売ったら true */
+  /** ショップの商品を買ったら、役ごとの払い戻しやスートの出やすさがどう変わるか */
+  private openCompare(d: ItemDef, row: 'stock' | 'consume', parent: HTMLElement): Promise<void> {
+    const g = this.game;
+    sfx.click();
+    const panel = document.createElement('div');
+    panel.className = 'replace-panel compare-panel';
+    panel.innerHTML = `<div class="rp-box rarity-${d.rarity}"><h3>${d.icon} ${d.name}</h3><p class="cp-calc">計算中…</p></div>`;
+    parent.appendChild(panel);
+    const close = new Promise<void>((resolve) => {
+      panel.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const t = ev.target as HTMLElement;
+        if (t === panel || t.closest('[data-act="cancel"]')) {
+          panel.remove();
+          resolve();
+        }
+      });
+    });
+    setTimeout(() => {
+      const opts = { perType: 160, deals: 3000 };
+      const before = whatIf(g, () => {}, opts);
+      const after = whatIf(
+        g,
+        (s) => {
+          if (row === 'stock') {
+            const inst = { uid: -1, defId: d.id, data: {} };
+            s.items.push(inst);
+            d.onAcquire?.(s, inst);
+          } else d.onUse?.(s);
+        },
+        opts,
+      );
+      const x = (v: number) => (v > 0 ? '×' + fmtMult(Math.round(v * 100) / 100) : '—');
+      const pct = (p: number) => (p === 0 ? '—' : p < 0.001 ? '<0.1%' : `${(p * 100).toFixed(1)}%`);
+      const byType = new Map<string, HandProfile>(before.profiles.map((p) => [p.type, p]));
+      const rows = after.profiles
+        .map((a) => {
+          const b = byType.get(a.type)!;
+          const payUp = a.avg > b.avg * 1.0005 + 1e-9;
+          const dealtUp = a.dealt > b.dealt + 1e-9 && Math.abs(a.dealt - b.dealt) > b.dealt * 0.05;
+          const dealtDown = a.dealt < b.dealt - 1e-9 && Math.abs(a.dealt - b.dealt) > b.dealt * 0.05;
+          const ratio = b.avg > 0 ? a.avg / b.avg : 0;
+          const name = a.type === 'HIGH_CARD' ? 'ノーペア' : (({ FOUR: '4カード', THREE: '3カード' } as Record<string, string>)[a.type] ?? SHORT_NAME[a.type] ?? HANDS[a.type].name);
+          return `<div class="cp-row ${payUp || dealtUp ? 'up' : 'same'}">
+            <span>${name}</span>
+            <span class="cp-p ${dealtUp ? 'g' : dealtDown ? 'r' : ''}">${pct(a.dealt)}</span>
+            <span class="cp-b">${x(b.avg)}</span>
+            <span class="cp-a ${payUp ? 'g' : ''}">${x(a.avg)}</span>
+            <span class="cp-d">${payUp ? (b.avg > 0 ? `+${Math.round((ratio - 1) * 100)}%` : 'NEW') : ''}</span>
+          </div>`;
+        })
+        .join('');
+      const suitChange = SUITS.filter((s) => Math.abs(after.rates[s] - before.rates[s]) > 1e-6)
+        .map((s) => `<span class="cp-suit s-${s}">${SUIT_SYMBOL[s]} ${(before.rates[s] * 100).toFixed(1)}% → <b>${(after.rates[s] * 100).toFixed(1)}%</b></span>`)
+        .join('');
+      const anyUp = after.profiles.some((a) => a.avg > byType.get(a.type)!.avg * 1.0005 + 1e-9) || suitChange;
+      panel.querySelector('.rp-box')!.innerHTML = `
+        <h3>${d.icon} ${d.name}</h3>
+        <p class="cp-desc">${describeItem(d)}</p>
+        ${suitChange ? `<div class="cp-suits">配られる確率 ${suitChange}</div>` : ''}
+        <div class="cp-head"><span>役</span><span>配られる</span><span>今</span><span>買ったら</span><span></span></div>
+        <div class="cp-rows">${rows}</div>
+        ${anyUp ? '' : '<p class="cp-none">払い戻し・確率は変わりません (ゲーム数やコインなど別の効果)</p>'}
+        <small class="cp-note">アイテム込みの平均 (FEVER 別)。${row === 'stock' ? (g.slotsFull ? 'スロット満杯: 入れ替えるアイテムの分は差し引かれます。' : 'いちばん右に追加した場合。') : ''}</small>
+        <button class="btn btn-ghost" data-act="cancel">閉じる</button>`;
+    }, 30);
+    return close;
+  }
+
   private openItemDetail(uid: number, parent: HTMLElement): Promise<boolean> {
     const g = this.game;
     const inst = g.items.find((i) => i.uid === uid);
@@ -1281,15 +1387,40 @@ export class App {
         <div class="id-rarity">${RARITY_LABEL[d.rarity]}</div>
         <h3>${d.name}</h3>
         <p>${describeItem(d, inst)}</p>
+        <div class="id-order">
+          <button class="btn btn-ghost" data-act="left">◀</button>
+          <span class="id-pos"></span>
+          <button class="btn btn-ghost" data-act="right">▶</button>
+        </div>
+        <small class="id-order-note">効果は左から順に発動 (+倍 を ×倍 より先に置くと伸びる)</small>
         <button class="btn btn-sell" data-act="sell" ${g.canSell ? '' : 'disabled'}>売る <b>+${value} 🎫</b></button>
         <button class="btn btn-ghost" data-act="cancel">閉じる</button>
       </div>`;
     parent.appendChild(panel);
+    let moved = false;
+    const updatePos = () => {
+      const idx = g.items.findIndex((i) => i.uid === uid);
+      panel.querySelector('.id-pos')!.textContent = `${idx + 1} / ${g.items.length} 番目`;
+      panel.querySelector<HTMLButtonElement>('[data-act="left"]')!.disabled = !g.canSell || idx <= 0;
+      panel.querySelector<HTMLButtonElement>('[data-act="right"]')!.disabled = !g.canSell || idx >= g.items.length - 1;
+    };
+    updatePos();
     return new Promise((resolve) => {
       panel.addEventListener('click', async (ev) => {
         ev.stopPropagation();
         const t = ev.target as HTMLElement;
         const act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
+        if (act === 'left' || act === 'right') {
+          if (!g.canSell || !g.moveItem(uid, act === 'left' ? -1 : 1)) return sfx.deny();
+          moved = true;
+          sfx.select(2);
+          this.save();
+          this.renderItems();
+          const ps = parent.querySelector('.pick-slots');
+          if (ps) ps.innerHTML = this.slotsHtml();
+          updatePos();
+          return;
+        }
         if (act === 'sell') {
           const itemEl = this.el.items.querySelector<HTMLElement>(`[data-uid="${uid}"]`);
           const got = g.sell(uid);
@@ -1312,7 +1443,7 @@ export class App {
           resolve(true);
         } else if (act === 'cancel' || t === panel) {
           panel.remove();
-          resolve(false);
+          resolve(moved);
         }
       });
     });
@@ -1587,7 +1718,7 @@ export class App {
       <div class="ol-sec">役ごとの払い戻し<small>アイテム込み ・ FEVER 別</small></div>
       <div class="ol-pcols"><span>役</span><span>配られる</span><span>基本</span><span>アイテム込み</span><span>効く</span></div>
       <div class="ol-rows">${rows}</div>
-      <div class="ol-note">アイテム込みはその役のランダムな手での平均 (範囲は最小〜最大)。カードによって変わるアイテムは半透明。現在の FEVER ×${g.fever.toFixed(2)} はツーペア以上にさらに掛かる</div>`;
+      <div class="ol-note">アイテムは左から順に発動 (タップで並び替え)。アイテム込みはその役のランダムな手での平均 (範囲は最小〜最大)。カードによって変わるアイテムは半透明。現在の FEVER ×${g.fever.toFixed(2)} はツーペア以上にさらに掛かる</div>`;
     this.profileCache = { key, html };
     return html;
   }

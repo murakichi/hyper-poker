@@ -306,6 +306,15 @@ export class Game {
     this.items = this.items.filter((i) => i.uid !== uid);
   }
 
+  /** アイテムの並び替え。効果は左 (先頭) から順に発動するので、+倍 と ×倍 の順番で結果が変わる */
+  moveItem(uid: number, dir: -1 | 1): boolean {
+    const i = this.items.findIndex((it) => it.uid === uid);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= this.items.length) return false;
+    [this.items[i], this.items[j]] = [this.items[j], this.items[i]];
+    return true;
+  }
+
   acquire(def: ItemDef): ItemInstance {
     if (this.slotsFull) throw new Error('item slots full');
     const inst: ItemInstance = { uid: this.nextUid++, defId: def.id, data: {} };
