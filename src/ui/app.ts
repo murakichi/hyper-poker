@@ -35,7 +35,8 @@ function niceStep(v: number, dir: 1 | -1): number {
 export class App {
   private game!: Game;
   private busy = true;
-  private held = new Set<string>();
+  /** 交換するカード (タップで選択)。選ばなかったカードが手元に残る */
+  private marked = new Set<string>();
   private slots: HTMLElement[] = [];
   private displayedCoins = 0;
   /** ratio が数値なら「所持コインの◯%」で毎ゲーム自動追従、null なら固定額 */
@@ -119,7 +120,7 @@ export class App {
     });
     e.hand.addEventListener('click', (ev) => {
       const slot = (ev.target as HTMLElement).closest<HTMLElement>('.slot');
-      if (slot) this.toggleHold(Number(slot.dataset.i));
+      if (slot) this.toggleMark(Number(slot.dataset.i));
     });
     e.items.addEventListener('pointerover', (ev) => this.showItemTip(ev.target as HTMLElement));
     e.items.addEventListener('pointerout', () => this.hideTip());
@@ -130,10 +131,10 @@ export class App {
       if (this.busy || this.game.phase !== 'bet') return this.showItemTip(itemEl);
       void this.openItemDetail(Number(itemEl.dataset.uid), this.el.overlay);
     });
-    // キーボード: 1-5 HOLD / Enter・Space 決定 / S ショップ・勝負 / ↑↓ 掛け金
+    // キーボード: 1-5 交換選択 / Enter・Space 決定 / S ショップ・勝負 / ↑↓ 掛け金
     addEventListener('keydown', (ev) => {
       if (!this.game || this.busy || this.el.overlay.childElementCount) return;
-      if (/^[1-5]$/.test(ev.key)) this.toggleHold(Number(ev.key) - 1);
+      if (/^[1-5]$/.test(ev.key)) this.toggleMark(Number(ev.key) - 1);
       else if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); void this.onMain(); }
       else if (ev.key === 's') void this.onSub();
       else if (ev.key === 'ArrowUp') this.stepBet(1);
@@ -149,7 +150,12 @@ export class App {
   private async onMain() {
     if (this.busy || !this.game) return;
     if (this.game.phase === 'bet') await this.deal();
-    else await this.drawCards();
+    else if (this.marked.size === 0) {
+      // 何も選んでいなければ交換せずに勝負
+      this.busy = true;
+      this.updateControls();
+      await this.settle();
+    } else await this.drawCards();
   }
 
   private async onSub() {
@@ -227,7 +233,7 @@ export class App {
           <summary>遊び方</summary>
           <ul>
             <li><b>掛け金</b>を決めて DEAL → 5枚配られる</li>
-            <li>残したいカードをタップして <b>HOLD</b> → DRAW で残りを1回だけ交換</li>
+            <li><b>交換したいカード</b>をタップして選ぶ → 交換ボタンで1回だけ引き直し</li>
             <li>完成した役の<b>配当倍率 × 掛け金</b>が払い戻される (ワンペアは掛け金が戻るだけ)</li>
             <li>アイテム・強化・FEVER の<b>倍率アップはツーペア以上</b>にだけ効く</li>
             <li>ワンペア以上を<b>連続で作る</b>と FEVER が溜まる (ノーペアでリセット)</li>
@@ -236,7 +242,7 @@ export class App {
             <li>アイテムは<b>ストック型</b> (スロット${CONFIG.itemSlots}枠・ステージ${CONFIG.slotMilestones.join('/')}で増加) と<b>即時消費型</b></li>
             <li>ゲーム数を使い切るか、コインが尽きたら GAME OVER</li>
             <li>進行は自動でブラウザに保存されます</li>
-            <li>PC: 1-5 HOLD / Enter 決定 / ↑↓ 掛け金 / S ショップ</li>
+            <li>PC: 1-5 交換選択 / Enter 決定 / ↑↓ 掛け金 / S ショップ</li>
           </ul>
         </details>
         <input id="seed-input" class="seed-input" placeholder="シード (空欄でランダム)" maxlength="8" autocomplete="off">
@@ -262,7 +268,7 @@ export class App {
   private prepareRun() {
     this.el.overlay.innerHTML = '';
     document.body.classList.remove('dead', 'on-title', 'last-game');
-    this.held.clear();
+    this.clearMarks();
     this.slots.forEach((s) => (s.innerHTML = ''));
     this.betMode = { ratio: CONFIG.defaultBetRatio, value: 0 };
     (window as unknown as { __hp: unknown }).__hp = { app: this, game: this.game };
@@ -310,7 +316,7 @@ export class App {
     const g = this.game;
     document.body.dataset.phase = 'bet';
     this.slots.forEach((s) => s.firstElementChild?.classList.add('spent'));
-    this.held.clear();
+    this.clearMarks();
     this.el.handName.className = 'hand-name dim';
     this.el.handName.innerHTML = `掛け金を決めて <b>DEAL</b>${g.nextPayMul > 1 ? `<small class="boost">⚡ 次のゲームの払い戻し ×${g.nextPayMul}</small>` : ''}`;
     this.el.feverX.className = 'fever-x';
@@ -341,7 +347,8 @@ export class App {
       e.btnSub.textContent = '🎫 SHOP';
       e.btnMain.disabled = this.busy || !g.canDeal(this.currentBet());
     } else {
-      e.btnMain.textContent = g.drawsLeft > 1 ? `DRAW (残り${g.drawsLeft})` : g.drawsLeft === 1 ? 'DRAW' : '勝負!';
+      const n = this.marked.size;
+      e.btnMain.textContent = g.drawsLeft <= 0 || n === 0 ? '勝負!' : `${n}枚 交換${g.drawsLeft > 1 ? ` (残り${g.drawsLeft})` : ''}`;
       e.btnSub.textContent = 'このまま勝負';
       e.btnMain.disabled = this.busy;
     }
@@ -350,7 +357,7 @@ export class App {
   }
 
   // ============================================================
-  // 1ゲーム: DEAL → HOLD/DRAW → 勝負
+  // 1ゲーム: DEAL → 交換 → 勝負
   // ============================================================
   private async deal() {
     const g = this.game;
@@ -390,23 +397,29 @@ export class App {
     this.enterDrawPhase();
   }
 
-  private toggleHold(i: number) {
+  private toggleMark(i: number) {
     const g = this.game;
     if (this.busy || g?.phase !== 'draw' || g.drawsLeft <= 0) return;
     const card = g.hand[i];
     const el = this.slots[i].firstElementChild as HTMLElement | null;
     if (!card || !el) return;
-    if (this.held.has(card.id)) {
-      this.held.delete(card.id);
-      el.classList.remove('held');
+    if (this.marked.has(card.id)) {
+      this.marked.delete(card.id);
+      el.classList.remove('marked');
       sfx.deselect();
     } else {
-      this.held.add(card.id);
-      el.classList.add('held');
-      sfx.select(this.held.size - 1);
+      this.marked.add(card.id);
+      el.classList.add('marked');
+      sfx.select(this.marked.size - 1);
       const p = center(el);
-      this.fx.sparks(p.x, p.y - 30, 6, '#22e6ff', 4);
+      this.fx.sparks(p.x, p.y + 30, 6, '#ff3fa4', 4);
     }
+    this.updateControls();
+  }
+
+  private clearMarks() {
+    this.marked.clear();
+    this.slots.forEach((s) => s.firstElementChild?.classList.remove('marked'));
   }
 
   private async drawCards() {
@@ -414,7 +427,9 @@ export class App {
     this.busy = true;
     this.updateControls();
     if (g.drawsLeft <= 0) return this.settle();
-    const replaced = g.draw(this.held);
+    // Game.draw は「残すカード」を受け取る: 選ばれていないカードを渡す
+    const replaced = g.draw(g.hand.filter((c) => !this.marked.has(c.id)).map((c) => c.id));
+    this.clearMarks();
     this.save();
     if (replaced.length) {
       sfx.discard();
@@ -439,8 +454,6 @@ export class App {
       }
       await wait(200);
     }
-    this.held.clear();
-    this.slots.forEach((s) => s.firstElementChild?.classList.remove('held'));
     if (g.drawsLeft > 0) {
       this.updatePreview();
       this.busy = false;
@@ -452,8 +465,7 @@ export class App {
 
   private async settle() {
     const g = this.game;
-    this.slots.forEach((s) => s.firstElementChild?.classList.remove('held'));
-    this.held.clear();
+    this.clearMarks();
     const { result, tickets } = g.settle();
     this.save();
     await this.animateScore(result);
@@ -485,7 +497,7 @@ export class App {
         </div>
         <div class="cface back"></div>
       </div>
-      <div class="hold-tag">HOLD</div>`;
+      <div class="hold-tag">交換</div>`;
     return el;
   }
 
@@ -1291,7 +1303,7 @@ export class App {
     const { type } = evaluateHand(g.hand);
     const hn = this.el.handName;
     hn.className = `hand-name preview tier-${HANDS[type].tier}`;
-    hn.innerHTML = `${type === 'HIGH_CARD' ? 'ノーペア' : HANDS[type].name}<small>${g.drawsLeft > 0 ? '残すカードをタップして HOLD → DRAW' : ''}</small>`;
+    hn.innerHTML = `${type === 'HIGH_CARD' ? 'ノーペア' : HANDS[type].name}<small>${g.drawsLeft > 0 ? '交換したいカードをタップ' : ''}</small>`;
     this.renderPaytable(type);
   }
 
