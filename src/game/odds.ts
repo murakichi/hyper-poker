@@ -1,4 +1,4 @@
-import { SUITS, type Card } from './cards';
+import { createDeck, SUITS, type Card, type Suit } from './cards';
 import type { Game } from './game';
 import { evaluateHand, HAND_TYPES, type HandType } from './hands';
 import { Rng } from './rng';
@@ -131,4 +131,97 @@ function hashCards(cards: Card[]): number {
   let h = 2166136261;
   for (const c of cards) for (const ch of c.id) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
   return h >>> 0;
+}
+
+// ============================================================
+// アイテム効果の一覧: 何が出やすく、どの役の払い戻しが高いか
+// ============================================================
+
+/** スートごとの「配られる確率」(🧲 磁石の効果込み、山札が満タンのとき) */
+export function suitRates(game: Game): Record<Suit, number> {
+  const total = SUITS.reduce((a, s) => a + game.suitBonus[s], 0);
+  const w = SUITS.map((s) => Math.max(0, 0.25 + game.suitBonus[s] - (total - game.suitBonus[s]) / 3));
+  const sum = w.reduce((a, b) => a + b, 0);
+  return Object.fromEntries(SUITS.map((s, i) => [s, w[i] / sum])) as Record<Suit, number>;
+}
+
+export interface HandProfile {
+  type: HandType;
+  /** 配られた5枚 (交換前) がこの役である確率。🧲 込み */
+  dealt: number;
+  /** 基本配当 × 即時消費の強化 */
+  pay: number;
+  /** ストックアイテム・スート強化込みの平均払い戻し倍率 (FEVER・次ゲーム×2 は含めない) */
+  avg: number;
+  min: number;
+  max: number;
+  /** この役で効いたアイテム: uid → 効いた割合 (0..1) */
+  items: Map<number, number>;
+}
+
+const RANKS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+
+/** 指定した役のランダムな5枚を作る (検算して違えば作り直し) */
+function randomHandOf(type: HandType, rng: Rng): Card[] {
+  const suit = () => SUITS[rng.int(4)];
+  const pickRanks = (n: number, exclude: number[]) => rng.shuffle(RANKS.filter((r) => !exclude.includes(r))).slice(0, n);
+  const twoSuits = () => rng.shuffle([...SUITS]).slice(0, 2);
+  const threeSuits = () => rng.shuffle([...SUITS]).slice(0, 3);
+  let uid = 0;
+  const c = (rank: number, s: Suit): Card => ({ id: `p${uid++}`, rank, suit: s });
+  for (let attempt = 0; attempt < 200; attempt++) {
+    uid = 0;
+    let cards: Card[];
+    switch (type) {
+      case 'ROYAL_FLUSH': { const s = suit(); cards = [10, 11, 12, 13, 14].map((r) => c(r, s)); break; }
+      case 'STRAIGHT_FLUSH': { const s = suit(); const lo = 2 + rng.int(8); cards = [0, 1, 2, 3, 4].map((d) => c(lo + d, s)); break; }
+      case 'FOUR': { const [r, k] = pickRanks(2, []); cards = [...SUITS.map((s) => c(r, s)), c(k, suit())]; break; }
+      case 'FULL_HOUSE': { const [r3, r2] = pickRanks(2, []); cards = [...threeSuits().map((s) => c(r3, s)), ...twoSuits().map((s) => c(r2, s))]; break; }
+      case 'FLUSH': { const s = suit(); cards = pickRanks(5, []).map((r) => c(r, s)); break; }
+      case 'STRAIGHT': { const lo = 2 + rng.int(9); cards = [0, 1, 2, 3, 4].map((d) => c(lo + d, suit())); break; }
+      case 'THREE': { const [r, a, b] = pickRanks(3, []); cards = [...threeSuits().map((s) => c(r, s)), c(a, suit()), c(b, suit())]; break; }
+      case 'TWO_PAIR': { const [p1, p2, k] = pickRanks(3, []); cards = [...twoSuits().map((s) => c(p1, s)), ...twoSuits().map((s) => c(p2, s)), c(k, suit())]; break; }
+      case 'PAIR': { const [p, ...ks] = pickRanks(4, []); cards = [...twoSuits().map((s) => c(p, s)), ...ks.map((r) => c(r, suit()))]; break; }
+      default: cards = pickRanks(5, []).map((r) => c(r, suit()));
+    }
+    if (evaluateHand(cards).type === type) return cards;
+  }
+  throw new Error(`could not build ${type}`);
+}
+
+export function handProfiles(game: Game, opts: { perType?: number; deals?: number } = {}): HandProfile[] {
+  const perType = opts.perType ?? 240;
+  const deals = opts.deals ?? 4000;
+  const rng = new Rng(0x5eed1234);
+  // FEVER と一回限りのブーストを外した影武者で採点する
+  const shadow = Object.create(game) as Game;
+  shadow.streak = -1; // 勝っても newStreak = 0 → FEVER ×1
+  shadow.nextPayMul = 1;
+
+  // 配られる役の確率 (🧲 の重み付きで5枚引く)
+  const dealtCount = Object.fromEntries(HAND_TYPES.map((t) => [t, 0])) as Record<HandType, number>;
+  const hasBonus = SUITS.some((s) => game.suitBonus[s] > 0);
+  const deck = createDeck();
+  for (let i = 0; i < deals; i++) {
+    const pool = deck.slice();
+    const hand = Array.from({ length: 5 }, () => (hasBonus ? drawWeighted(pool, game.suitBonus, rng) : pool.splice(rng.int(pool.length), 1)[0]));
+    dealtCount[evaluateHand(hand).type]++;
+  }
+
+  return HAND_TYPES.slice().reverse().map((type) => {
+    let sum = 0, min = Infinity, max = 0;
+    const hits = new Map<number, number>();
+    for (let i = 0; i < perType; i++) {
+      shadow.items = game.items.map((it) => ({ ...it, data: { ...it.data } }));
+      const r = computeScore(shadow, randomHandOf(type, rng), PROBE_BET);
+      const x = r.total / PROBE_BET;
+      sum += x;
+      min = Math.min(min, x);
+      max = Math.max(max, x);
+      const used = new Set(r.steps.flatMap((s) => (s.src.kind === 'item' ? [s.src.uid] : [])));
+      for (const uid of used) hits.set(uid, (hits.get(uid) ?? 0) + 1);
+    }
+    for (const [uid, n] of hits) hits.set(uid, n / perType);
+    return { type, dealt: dealtCount[type] / deals, pay: game.payFor(type), avg: sum / perType, min, max, items: hits };
+  });
 }

@@ -1,4 +1,4 @@
-import { rankLabel, SUIT_SYMBOL, type Card } from '../game/cards';
+import { rankLabel, SUIT_SYMBOL, SUITS, type Card } from '../game/cards';
 import { CONFIG } from '../game/config';
 import { Game, type ClearResult, type SaveData } from '../game/game';
 import { evaluateHand, HAND_TYPES, HANDS, nearMiss } from '../game/hands';
@@ -6,7 +6,7 @@ import { describeItem, getItemDef, priceOf, RARITY_LABEL, sellValueOf, type Item
 import { parseSeed, randomSeed, seedToString } from '../game/rng';
 import type { ScoreResult, StepSource } from '../game/scoring';
 import { feverApplies } from '../game/scoring';
-import { bestDiscard, oddsFor } from '../game/odds';
+import { bestDiscard, handProfiles, oddsFor, suitRates } from '../game/odds';
 import { fmt, fmtMult } from '../format';
 import { sfx } from '../fx/audio';
 import { center, flash, floatText, pop, settings, shake, tween, vibrate, wait } from '../fx/effects';
@@ -112,6 +112,11 @@ export class App {
     e.odds.addEventListener('click', (ev) => {
       const act = (ev.target as HTMLElement).closest<HTMLElement>('[data-odds]')?.dataset.odds;
       if (act === 'close') this.toggleOdds(false);
+      else if (act === 'tab-items' || act === 'tab-draw') {
+        this.oddsTab = act === 'tab-items' ? 'items' : 'draw';
+        sfx.click();
+        this.renderOdds();
+      }
       else if (act === 'best') this.applyBest();
     });
     e.betDown.addEventListener('click', () => this.stepBet(-1));
@@ -423,7 +428,7 @@ export class App {
     const bet = g.phase === 'bet';
     const e = this.el;
     const editable = this.canEditBet();
-    e.btnOdds.hidden = !(g.phase === 'draw' && g.drawsLeft > 0 && !this.busy);
+    e.btnOdds.hidden = this.busy;
     e.betPanel.classList.toggle('locked', !editable);
     e.betPanel.querySelectorAll<HTMLButtonElement>('button').forEach((b) => (b.disabled = !editable));
     // カード選択中: DEAL 時の額より下げる操作・上限を超える操作は押せなくする
@@ -1491,6 +1496,8 @@ export class App {
   // 確率表示 (📊)
   // ============================================================
   private oddsOpen = false;
+  private oddsTab: 'items' | 'draw' = 'items';
+  private profileCache: { key: string; html: string } | null = null;
   private bestCache: { key: string; discard: string[]; ev: number } | null = null;
 
   private toggleOdds(open = !this.oddsOpen) {
@@ -1511,7 +1518,83 @@ export class App {
 
   private renderOdds() {
     const g = this.game;
-    if (g.phase !== 'draw') return this.toggleOdds(false);
+    const canDraw = g.phase === 'draw' && g.drawsLeft > 0;
+    if (!canDraw) this.oddsTab = 'items';
+    const tabs = `<div class="ol-tabs">
+        <button data-odds="tab-items" class="${this.oddsTab === 'items' ? 'on' : ''}">🧰 アイテム効果</button>
+        <button data-odds="tab-draw" class="${this.oddsTab === 'draw' ? 'on' : ''}" ${canDraw ? '' : 'disabled'}>🔄 この交換</button>
+        <button class="ol-close" data-odds="close">✕</button>
+      </div>`;
+    if (this.oddsTab === 'items') {
+      this.slots.forEach((s) => s.firstElementChild?.classList.remove('suggest'));
+      this.el.odds.innerHTML = tabs + this.itemsViewHtml();
+      return;
+    }
+    this.el.odds.innerHTML = tabs + this.drawOddsHtml();
+    const best = this.bestCache && this.getBest();
+    this.slots.forEach((s, i) => s.firstElementChild?.classList.toggle('suggest', !!best && best.discard.includes(g.hand[i]?.id)));
+  }
+
+  /** アイテム効果: スートの出やすさ / 役ごとの出やすさと払い戻し (アイテム込み) */
+  private itemsViewHtml(): string {
+    const g = this.game;
+    const key = JSON.stringify([g.items, g.handMul, g.suitMul, g.suitBonus]);
+    if (this.profileCache?.key === key) return this.profileCache.html;
+    const rates = suitRates(g);
+    const suits = SUITS.map((s) => {
+      const up = rates[s] > 0.2505, down = rates[s] < 0.2495;
+      const mul = g.suitMul[s];
+      return `<div class="ol-suit s-${s} ${up ? 'up' : down ? 'down' : ''}">
+        <b>${SUIT_SYMBOL[s]}</b>
+        <span>${(rates[s] * 100).toFixed(1)}%</span>
+        <small>${mul !== 1 ? `配当 ×${(Math.round(mul * 100) / 100).toFixed(2)}` : '　'}</small>
+      </div>`;
+    }).join('');
+    const profiles = handProfiles(g);
+    const BASE_DEALT: Record<string, number> = {
+      ROYAL_FLUSH: 0.0000015, STRAIGHT_FLUSH: 0.0000139, FOUR: 0.00024, FULL_HOUSE: 0.00144, FLUSH: 0.00197,
+      STRAIGHT: 0.00392, THREE: 0.0211, TWO_PAIR: 0.0475, PAIR: 0.4226, HIGH_CARD: 0.5012,
+    };
+    const pct = (p: number) => (p === 0 ? '—' : p < 0.001 ? '<0.1%' : `${(p * 100).toFixed(1)}%`);
+    const x = (v: number) => (v > 0 ? '×' + fmtMult(Math.round(v * 100) / 100) : '—');
+    const rows = profiles.map((p) => {
+      const lose = p.type === 'HIGH_CARD';
+      const base = HANDS[p.type].pay;
+      const boosted = p.avg > base * 1.0001;
+      const range = p.max - p.min > 0.01 ? `<small>${x(p.min)}〜${x(p.max)}</small>` : '';
+      const icons = [...p.items.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([uid, rate]) => {
+          const inst = g.items.find((i) => i.uid === uid);
+          if (!inst) return '';
+          const def = getItemDef(inst.defId);
+          return `<i class="${rate < 0.999 ? 'some' : ''}" title="${def.name}${rate < 0.999 ? ` (${Math.round(rate * 100)}%の手で発動)` : ''}">${def.icon}</i>`;
+        })
+        .join('');
+      // 確率: 🧲 で変わっていれば矢印で比較
+      const dealtUp = p.dealt > BASE_DEALT[p.type] * 1.15 && p.dealt > 0.0005;
+      return `<div class="ol-prow ${lose ? 'lose' : ''} ${boosted ? 'boosted' : ''}">
+        <span class="ol-name">${lose ? 'ノーペア' : (({ FOUR: '4カード', THREE: '3カード' } as Record<string, string>)[p.type] ?? SHORT_NAME[p.type] ?? HANDS[p.type].name)}</span>
+        <span class="ol-p ${dealtUp ? 'up' : ''}">${pct(p.dealt)}${dealtUp ? '↑' : ''}</span>
+        <span class="ol-base">×${fmtMult(base)}</span>
+        <span class="ol-x">${x(p.avg)}${range}</span>
+        <span class="ol-icons">${icons}</span>
+      </div>`;
+    }).join('');
+    const html = `
+      <div class="ol-sec">スートの出やすさ<small>🧲で変化 ・ 配当はスート強化</small></div>
+      <div class="ol-suits">${suits}</div>
+      <div class="ol-sec">役ごとの払い戻し<small>アイテム込み ・ FEVER 別</small></div>
+      <div class="ol-pcols"><span>役</span><span>配られる</span><span>基本</span><span>アイテム込み</span><span>効く</span></div>
+      <div class="ol-rows">${rows}</div>
+      <div class="ol-note">アイテム込みはその役のランダムな手での平均 (範囲は最小〜最大)。カードによって変わるアイテムは半透明。現在の FEVER ×${g.fever.toFixed(2)} はツーペア以上にさらに掛かる</div>`;
+    this.profileCache = { key, html };
+    return html;
+  }
+
+  /** この交換: 選んだカードを交換したときの役の確率・払い戻し・期待値 */
+  private drawOddsHtml(): string {
+    const g = this.game;
     const o = oddsFor(g, this.marked);
     const types = HAND_TYPES.slice().reverse().filter((t) => o.prob[t] > 0);
     const pct = (p: number) => (p >= 0.9995 ? '100' : p < 0.001 ? '<0.1' : (p * 100).toFixed(1));
@@ -1532,10 +1615,9 @@ export class App {
     const markedIds = [...this.marked].sort().join();
     const isBest = best && best.discard.slice().sort().join() === markedIds;
     const bestCards = best ? g.hand.filter((c) => best.discard.includes(c.id)) : [];
-    this.el.odds.innerHTML = `
+    return `
       <div class="ol-head">
-        <b>📊 ${o.k === 0 ? 'このまま勝負したら' : `${o.k}枚 交換したら`}</b>
-        <button class="ol-close" data-odds="close">✕</button>
+        <b>${o.k === 0 ? 'このまま勝負したら' : `${o.k}枚 交換したら`}</b>
       </div>
       <div class="ol-cols"><span>役</span><span></span><span>確率</span><span>払い戻し</span></div>
       <div class="ol-rows">${rows}</div>
@@ -1554,7 +1636,6 @@ export class App {
         }
       </div>
       <div class="ol-note">払い戻しはアイテム・強化・FEVER 込み。掛け金に対する倍率</div>`;
-    this.slots.forEach((s, i) => s.firstElementChild?.classList.toggle('suggest', !!best && best.discard.includes(g.hand[i]?.id)));
   }
 
   /** おすすめの交換 (32 通りを比較)。重いので手札ごとにキャッシュし、初回は次のフレームで計算 */
@@ -1563,7 +1644,7 @@ export class App {
     const key = g.hand.map((c) => c.id).join() + '|' + g.items.length + '|' + g.streak;
     if (this.bestCache?.key === key) return this.bestCache;
     setTimeout(() => {
-      if (!this.oddsOpen || g.phase !== 'draw') return;
+      if (!this.oddsOpen || g.phase !== 'draw' || this.oddsTab !== 'draw') return;
       const k2 = g.hand.map((c) => c.id).join() + '|' + g.items.length + '|' + g.streak;
       if (k2 !== key || this.bestCache?.key === key) return;
       this.bestCache = { key, ...bestDiscard(g) };

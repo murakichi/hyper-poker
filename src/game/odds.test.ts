@@ -43,3 +43,24 @@ describe('odds', () => {
     expect(bestDiscard(g).discard).toEqual([]);
   });
 });
+
+describe('item effects view', () => {
+  it('shows suit deal rates and item-boosted payouts per hand', async () => {
+    const { handProfiles, suitRates } = await import('./odds');
+    const g = new Game(9);
+    g.startStage();
+    g.suitBonus.H = 0.25;
+    g.items = [{ uid: 1, defId: 'pairPro', data: {} }, { uid: 2, defId: 'straightCrown', data: {} }];
+    const r = suitRates(g);
+    expect(r.H).toBeCloseTo(0.5, 6);
+    expect(r.S + r.H + r.D + r.C).toBeCloseTo(1, 6);
+    const t0 = performance.now();
+    const prof = Object.fromEntries(handProfiles(g).map((p) => [p.type, p]));
+    expect(performance.now() - t0).toBeLessThan(1500);
+    expect(prof.PAIR.avg).toBeCloseTo(2, 6); // ×1 + ペア職人 +1
+    expect(prof.STRAIGHT.avg).toBeCloseTo(10, 6); // ×5 × ストレートの冠 ×2
+    expect(prof.PAIR.items.get(1)).toBe(1);
+    expect(prof.HIGH_CARD.avg).toBe(0);
+    expect(prof.FLUSH.dealt).toBeGreaterThan(0.004); // 通常 0.2% → ♥ が出やすいので増える
+  });
+});

@@ -564,3 +564,35 @@ body.flatline #app { filter: grayscale(.9); transition: filter .3s; }
 .ol-note { font-size: 9px; color: #ffffff66; }
 body.odds-open .card.suggest:not(.marked) .cface.front { box-shadow: 0 0 0 2px var(--gold), 0 0 14px var(--gold); }
 body.odds-open .card.suggest:not(.marked)::after { content: '交換推奨'; position: absolute; left: 50%; bottom: -20px; transform: translateX(-50%); white-space: nowrap; font-size: 10px; font-weight: 900; color: var(--gold); }
+
+.ol-tabs { display: flex; gap: 6px; align-items: center; }
+.ol-tabs button[data-odds^="tab"] { flex: 1; padding: 5px 6px; border-radius: 8px; border: 1px solid #22e6ff55; background: transparent; color: #ffffffaa; font-size: 12px; font-weight: 900; cursor: pointer; }
+.ol-tabs button.on { background: var(--cyan); color: #00262e; }
+.ol-tabs button:disabled { opacity: .3; }
+.ol-sec { display: flex; justify-content: space-between; align-items: baseline; margin-top: 2px; font-size: 11px; font-weight: 900; color: var(--cyan); }
+.ol-sec small { font-size: 9px; color: #ffffff66; font-weight: 700; }
+.ol-suits { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.ol-suit { display: flex; flex-direction: column; align-items: center; padding: 3px 0; border-radius: 8px; background: rgba(255, 255, 255, .06); font-weight: 900; }
+.ol-suit b { font-size: 16px; line-height: 1; color: #fff; }
+.ol-suit.s-H b, .ol-suit.s-D b { color: #ff4d6d; }
+.ol-suit span { font-size: 12px; color: #fff; }
+.ol-suit small { font-size: 9px; color: var(--gold); }
+.ol-suit.up { box-shadow: 0 0 0 1px #7cff6b inset; }
+.ol-suit.up span { color: #7cff6b; }
+.ol-suit.down span { color: #ff8095; }
+.ol-pcols, .ol-prow { display: grid; grid-template-columns: 5.8em 3.2em 2.6em 1fr 5.4em; gap: 4px; align-items: center; }
+.ol-pcols span { white-space: nowrap; }
+.ol-pcols { font-size: 8px; color: #ffffff77; }
+.ol-pcols span:nth-child(2), .ol-pcols span:nth-child(3), .ol-pcols span:nth-child(4) { text-align: right; }
+.ol-prow { font-size: 11px; font-weight: 800; color: #fff; }
+.ol-prow .ol-p, .ol-prow .ol-base, .ol-prow .ol-x { text-align: right; font-variant-numeric: tabular-nums; }
+.ol-prow .ol-p.up { color: #7cff6b; }
+.ol-prow .ol-base { color: #ffffff77; }
+.ol-prow .ol-x { color: #ffffffaa; display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; }
+.ol-prow.boosted .ol-x { color: #7cff6b; }
+.ol-prow .ol-x small { font-size: 8px; color: #ffffff77; }
+.ol-prow.lose { color: #ff8095; }
+.ol-icons { display: flex; flex-wrap: wrap; gap: 1px; font-style: normal; }
+.ol-icons i { font-style: normal; font-size: 11px; }
+body.odds-open .btn-odds { display: none; }
+.ol-icons i.some { opacity: .5; }
