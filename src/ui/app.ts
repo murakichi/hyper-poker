@@ -280,7 +280,7 @@ export class App {
           <ul>
             <li><b>掛け金</b>を決めて DEAL → 5枚配られる</li>
             <li><b>交換したいカード</b>をタップして選ぶ → 交換ボタンで1回だけ引き直し</li>
-            <li>カードを見てから<b>掛け金を上乗せ (レイズ)</b> できる。上限は DEAL 時の額の${CONFIG.raiseMaxMul}倍、上乗せ分の配当は ×${CONFIG.raisePayRatio}</li>
+            <li>配られた手が<b>ノーペアのときだけ</b>、交換前に<b>掛け金を上乗せ (レイズ)</b> できる。上限は DEAL 時の額の${CONFIG.raiseMaxMul}倍、上乗せ分の配当は ×${CONFIG.raisePayRatio}</li>
             <li>完成した役の<b>配当倍率 × 掛け金</b>が払い戻される (ワンペアは掛け金が戻るだけ)</li>
             <li>アイテムの倍率アップはワンペア以上に効く。<b>FEVER 倍率はツーペア以上</b>だけ</li>
             <li>ワンペア以上を<b>連続で作る</b>と FEVER が溜まる (ノーペアでリセット)</li>
@@ -1480,7 +1480,7 @@ export class App {
     const { type } = evaluateHand(g.hand);
     const hn = this.el.handName;
     hn.className = `hand-name preview tier-${HANDS[type].tier}`;
-    hn.innerHTML = `${type === 'HIGH_CARD' ? 'ノーペア' : HANDS[type].name}<small>${g.drawsLeft > 0 ? '交換したいカードをタップ ・ 掛け金の上乗せもOK' : ''}</small>`;
+    hn.innerHTML = `${type === 'HIGH_CARD' ? 'ノーペア' : HANDS[type].name}<small>${g.drawsLeft > 0 ? (g.canRaise() ? '交換したいカードをタップ ・ ノーペアなのでレイズ可' : '交換したいカードをタップ') : ''}</small>`;
     this.renderPaytable(type);
   }
 

@@ -182,11 +182,18 @@ describe('item boosts on one pair, fever only from two pair', () => {
   });
 });
 
+const NO_PAIR = () =>
+  [
+    { id: 'n1', rank: 2, suit: 'H' }, { id: 'n2', rank: 5, suit: 'S' }, { id: 'n3', rank: 9, suit: 'D' },
+    { id: 'n4', rank: 12, suit: 'C' }, { id: 'n5', rank: 13, suit: 'H' },
+  ] as never;
+
 describe('raise during card selection', () => {
   it('can raise up to 2x the deal bet and back down to it, never below', () => {
     const g = new Game(11);
     g.startStage();
     g.deal(20);
+    g.hand = NO_PAIR();
     expect(g.coins).toBe(80);
     expect(g.setRaise(30)).toBe(10);
     expect(g.bet).toBe(30);
@@ -208,6 +215,7 @@ describe('raise fee', () => {
     const g = new Game(11);
     g.startStage();
     g.deal(50);
+    g.hand = NO_PAIR();
     g.setRaise(100);
     g.hand = [
       { id: 'a', rank: 5, suit: 'H' }, { id: 'b', rank: 5, suit: 'S' }, { id: 'c', rank: 9, suit: 'D' },
@@ -217,5 +225,24 @@ describe('raise fee', () => {
     expect(result.bet).toBe(100);
     expect(result.base).toBe(90);
     expect(result.total).toBe(Math.floor(90 * 2 * result.fever));
+  });
+});
+
+describe('raise only on no pair', () => {
+  it('refuses to raise when the hand already has a pair or no draws remain', () => {
+    const g = new Game(11);
+    g.startStage();
+    g.deal(20);
+    g.hand = [
+      { id: 'a', rank: 5, suit: 'H' }, { id: 'b', rank: 5, suit: 'S' }, { id: 'c', rank: 9, suit: 'D' },
+      { id: 'd', rank: 12, suit: 'C' }, { id: 'e', rank: 2, suit: 'H' },
+    ] as never;
+    expect(g.canRaise()).toBe(false);
+    expect(g.setRaise(40)).toBe(0);
+    expect(g.bet).toBe(20);
+    g.hand = NO_PAIR();
+    expect(g.canRaise()).toBe(true);
+    g.drawsLeft = 0;
+    expect(g.canRaise()).toBe(false);
   });
 });

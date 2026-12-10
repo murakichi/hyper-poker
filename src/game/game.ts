@@ -1,6 +1,6 @@
 import { createDeck, SUITS, type Card, type Suit } from './cards';
 import { CONFIG, quotaFor, slotsAt } from './config';
-import { HAND_TYPES, HANDS, type HandType } from './hands';
+import { evaluateHand, HAND_TYPES, HANDS, type HandType } from './hands';
 import { getItemDef, priceOf, rollItemChoices, sellValueOf, type ItemDef, type ItemInstance, type Modifiers } from './items';
 import { Rng } from './rng';
 import { computeScore, type ScoreResult } from './scoring';
@@ -137,8 +137,12 @@ export class Game {
     const cap = Math.floor(this.dealBet * CONFIG.raiseMaxMul);
     return { min: this.dealBet, max: Math.min(cap, this.bet + Math.floor(this.coins)) };
   }
+  /** レイズできるのは「今の手札がノーペア」かつ「まだ交換が残っている」ときだけ */
   canRaise(): boolean {
-    return this.phase === 'draw' && this.raiseRange.max > this.raiseRange.min;
+    return (
+      this.phase === 'draw' && this.drawsLeft > 0 && evaluateHand(this.hand).type === 'HIGH_CARD' &&
+      this.raiseRange.max > this.raiseRange.min
+    );
   }
   /** 上乗せした額 */
   get raised(): number {
@@ -150,7 +154,7 @@ export class Game {
   }
   /** カード選択中の掛け金変更 (上乗せのみ。DEAL 時の額までは戻せる)。実際の差額を返す */
   setRaise(newBet: number): number {
-    if (this.phase !== 'draw') return 0;
+    if (!this.canRaise()) return 0;
     const { min, max } = this.raiseRange;
     const b = Math.max(min, Math.min(max, Math.floor(newBet)));
     const diff = b - this.bet;
