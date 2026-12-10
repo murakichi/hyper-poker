@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0020" />
+    <meta name="description" content="掛け金を決めて、5枚配って、1回だけ引き直す。指数関数的に膨らむノルマを突破し続けるポーカー。" />
+    <title>HYPER POKER</title>
+    <meta name="claude:search" content="A neon synthwave five-card draw poker roguelike played solo in the browser, like video poker. Set a bet, pick cards to swap and draw once, get paid by a pay table, and keep clearing coin quotas that grow faster every stage. Earn tickets to buy stock items for five slots or instant consumables, with heavy juice effects and a shareable result image." />
+  </head>
+  <body>
+    <div class="bg"><div class="bg-sun"></div><div class="bg-grid"></div></div>
+    <canvas id="fx"></canvas>
+    <div id="app">
+      <header class="hud">
+        <div class="hud-row">
+          <div class="stage-badge">STAGE <b id="stage">1</b></div>
+          <div class="hud-btns">
+            <button id="btn-speed" class="icon-btn" title="演出速度">▶×1</button>
+            <button id="btn-mute" class="icon-btn" title="サウンド">🔊</button>
+            <button id="btn-share" class="icon-btn" title="シェア">📸</button>
+          </div>
+        </div>
+        <div class="coins-row"><span id="coin-ico" class="coin-ico"></span><span id="coins" class="coins">0</span></div>
+        <div id="quota-bar" class="quota-bar"><div id="quota-fill" class="quota-fill"></div></div>
+        <div class="quota-label"><span>ノルマ 🪙 <b id="quota">0</b></span><span id="quota-rest"></span></div>
+        <div class="counters">
+          <div class="counter"><small>残りゲーム</small><b id="games">0</b></div>
+          <div class="counter tickets"><small>チケット</small><b id="tickets">🎫 0</b></div>
+          <div class="counter fever" id="fever-box"><small>FEVER <i id="streak"></i></small><b id="fever">×1.00</b></div>
+        </div>
+      </header>
+      <section id="items" class="items"></section>
+      <section class="board">
+        <div id="paytable" class="paytable"></div>
+        <div id="hand-name" class="hand-name dim">掛け金を決めて DEAL</div>
+        <div class="formula">
+          <div class="num-wrap"><small>BET</small><div id="base" class="num base">0</div></div>
+          <div class="times">×</div>
+          <div class="num-wrap"><small>配当</small><div id="mult" class="num mult">0</div></div>
+          <div id="fever-x" class="fever-x"></div>
+        </div>
+        <div id="slam" class="slam"></div>
+        <button id="btn-odds" class="btn-odds" hidden title="交換したときの確率と期待値">📊 効果・確率</button>
+        <div id="odds" class="odds-panel" hidden></div>
+      </section>
+      <section id="hand" class="hand"></section>
+      <footer class="controls">
+        <div id="bet-panel" class="bet-panel">
+          <div class="bet-row">
+            <button id="bet-down" class="bet-step">−</button>
+            <div class="bet-display"><small>BET</small><b id="bet">0</b></div>
+            <button id="bet-up" class="bet-step">＋</button>
+          </div>
+          <div class="bet-quick">
+            <button data-ratio="0.1">10%</button>
+            <button data-ratio="0.25">25%</button>
+            <button data-ratio="0.5">50%</button>
+            <button data-ratio="1" class="allin">ALL IN</button>
+          </div>
+        </div>
+        <div class="action-row">
+          <button id="btn-sub" class="btn btn-shop">🎫 SHOP</button>
+          <button id="btn-main" class="btn btn-play">DEAL</button>
+        </div>
+      </footer>
+    </div>
+    <div id="overlay"></div>
+    <div id="tooltip" class="tooltip"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
