@@ -184,7 +184,7 @@ export class App {
   private currentBet(): number {
     const g = this.game;
     if (g.phase === 'draw') {
-      // カード選択中: 手持ち全体 (掛け金 + 残りコイン) を基準に、DEAL 時の額〜全額の範囲
+      // カード選択中: 手持ち全体 (掛け金 + 残りコイン) を基準に、DEAL 時の額〜上限の範囲
       const { min, max } = g.raiseRange;
       const want = this.betMode.ratio != null ? (g.bet + g.coins) * this.betMode.ratio : this.betMode.value;
       return Math.max(min, Math.min(max, Math.floor(want)));
@@ -196,7 +196,7 @@ export class App {
   private canEditBet(): boolean {
     const g = this.game;
     if (this.busy || !g) return false;
-    return g.phase === 'bet' || (g.phase === 'draw' && g.raiseRange.max > g.raiseRange.min);
+    return g.phase === 'bet' || g.canRaise();
   }
 
   private stepBet(dir: 1 | -1) {
@@ -234,8 +234,10 @@ export class App {
       const to = center(this.el.base);
       this.fx.homingCoins(from.x, from.y, to.x, to.y, Math.min(20, 3 + Math.round(Math.log2(diff + 1))), () => sfx.coinLand(Math.random() * 6));
       floatText(to.x, to.y - 30, `RAISE +${fmt(diff)}`, 'fx-mult');
+      if (g.bet >= g.raiseRange.max) floatText(to.x, to.y + 10, g.bet >= g.dealBet * CONFIG.raiseMaxMul ? 'MAX ×2' : 'ALL IN', 'fx-break');
     }
-    this.setFormula(g.bet, null);
+    this.setFormula(g.payBase, null);
+    this.renderRaiseNote();
     pop(this.el.base, 1.25);
     void this.countCoins(g.coins, 250);
     this.renderHUD();
@@ -278,7 +280,7 @@ export class App {
           <ul>
             <li><b>掛け金</b>を決めて DEAL → 5枚配られる</li>
             <li><b>交換したいカード</b>をタップして選ぶ → 交換ボタンで1回だけ引き直し</li>
-            <li>カードを見てから<b>掛け金を上乗せ (レイズ)</b> できる。DEAL 時の額より下げることはできない</li>
+            <li>カードを見てから<b>掛け金を上乗せ (レイズ)</b> できる。上限は DEAL 時の額の${CONFIG.raiseMaxMul}倍、上乗せ分の配当は ×${CONFIG.raisePayRatio}</li>
             <li>完成した役の<b>配当倍率 × 掛け金</b>が払い戻される (ワンペアは掛け金が戻るだけ)</li>
             <li>アイテムの倍率アップはワンペア以上に効く。<b>FEVER 倍率はツーペア以上</b>だけ</li>
             <li>ワンペア以上を<b>連続で作る</b>と FEVER が溜まる (ノーペアでリセット)</li>
@@ -369,6 +371,7 @@ export class App {
       this.betModeAtDeal = null;
     }
     const lastGame = this.applyLastGameBet();
+    this.renderRaiseNote();
     this.el.handName.className = 'hand-name dim';
     this.el.handName.innerHTML = `掛け金を決めて <b>DEAL</b>${lastGame ? '<small class="boost">🔥 ラストゲーム: ALL IN にセット済み</small>' : ''}${g.nextPayMul > 1 ? `<small class="boost">⚡ 次のゲームの払い戻し ×${g.nextPayMul}</small>` : ''}`;
     this.el.feverX.className = 'fever-x';
@@ -398,7 +401,8 @@ export class App {
   private enterDrawPhase() {
     document.body.dataset.phase = 'draw';
     this.renderHUD();
-    this.setFormula(this.game.bet, null);
+    this.setFormula(this.game.payBase, null);
+    this.renderRaiseNote();
     this.updatePreview();
     this.busy = false;
     this.updateControls();
@@ -1426,6 +1430,20 @@ export class App {
     this.el.quotaBar.classList.toggle('near', ratio >= 0.75 && v < g.quota);
     const rest = g.quota - v;
     this.el.quotaRest.textContent = rest > 0 ? `あと ${fmt(rest)}` : 'CLEAR!';
+  }
+
+  /** レイズ中は BET 枠の下に「上乗せ分 ×0.8」の注記を出す */
+  private renderRaiseNote() {
+    const g = this.game;
+    const r = g.raised;
+    let note = this.el.base.parentElement!.querySelector<HTMLElement>('.raise-note');
+    if (!r) return note?.remove();
+    if (!note) {
+      note = document.createElement('div');
+      note.className = 'raise-note';
+      this.el.base.parentElement!.appendChild(note);
+    }
+    note.textContent = `${fmt(g.dealBet)} + レイズ${fmt(r)}×${CONFIG.raisePayRatio}`;
   }
 
   private setFormula(base: number, mult: number | null) {

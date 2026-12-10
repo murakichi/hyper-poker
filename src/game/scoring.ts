@@ -68,10 +68,11 @@ export function feverApplies(type: HandType): boolean {
   return HANDS[type].tier >= HANDS.TWO_PAIR.tier;
 }
 
-export function computeScore(game: Game, cards: Card[], bet: number): ScoreResult {
+/** bet = 実際に賭けた額。payBase = 配当計算に使う額 (レイズ手数料込み、省略時は bet) */
+export function computeScore(game: Game, cards: Card[], bet: number, payBase = bet): ScoreResult {
   const { type, scoring } = evaluateHand(cards);
   const steps: ScoreStep[] = [];
-  let base = bet;
+  let base = payBase;
   // 払い戻し倍率は即時消費アイテムで永続的に強化されている (game.handMul)
   const boostable = isBoostable(type);
   let mult = game.payFor(type);

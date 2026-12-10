@@ -526,3 +526,5 @@ body.flatline #app { filter: grayscale(.9); transition: filter .3s; }
 .btn-sell { width: 100%; background: linear-gradient(#ff8a3d, #c4471a); box-shadow: 0 4px 0 #5e1d05; }
 .btn-sell b { color: #fff3b0; }
 .pick-slots .item[data-uid] { cursor: pointer; }
+.num-wrap { position: relative; }
+.raise-note { position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: 2px; white-space: nowrap; font-size: 10px; font-weight: 800; color: var(--gold); text-shadow: 0 1px 2px #000; }

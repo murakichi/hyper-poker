@@ -132,12 +132,21 @@ export class Game {
     return [...this.hand];
   }
 
-  /** カード選択中に変更できる掛け金の範囲 (DEAL 時の額 〜 手持ち全部) */
+  /** カード選択中に変更できる掛け金の範囲 (DEAL 時の額 〜 その2倍、ただし手持ちまで) */
   get raiseRange(): { min: number; max: number } {
-    return { min: this.dealBet, max: this.bet + Math.floor(this.coins) };
+    const cap = Math.floor(this.dealBet * CONFIG.raiseMaxMul);
+    return { min: this.dealBet, max: Math.min(cap, this.bet + Math.floor(this.coins)) };
   }
   canRaise(): boolean {
-    return this.phase === 'draw' && this.coins >= 1;
+    return this.phase === 'draw' && this.raiseRange.max > this.raiseRange.min;
+  }
+  /** 上乗せした額 */
+  get raised(): number {
+    return this.phase === 'draw' ? Math.max(0, this.bet - this.dealBet) : 0;
+  }
+  /** 配当計算に使う額: DEAL 時の額 + 上乗せ分 × レイズ手数料 */
+  get payBase(): number {
+    return Math.floor(this.dealBet + Math.max(0, this.bet - this.dealBet) * CONFIG.raisePayRatio);
   }
   /** カード選択中の掛け金変更 (上乗せのみ。DEAL 時の額までは戻せる)。実際の差額を返す */
   setRaise(newBet: number): number {
@@ -193,7 +202,7 @@ export class Game {
   /** 勝負。配当を払い、チケットを渡す */
   settle(): { result: ScoreResult; tickets: number } {
     if (this.phase !== 'draw') throw new Error('not in draw phase');
-    const result = computeScore(this, this.hand, this.bet);
+    const result = computeScore(this, this.hand, this.bet, this.payBase);
     this.nextPayMul = 1;
     this.coins += result.total;
     this.streak = result.newStreak;

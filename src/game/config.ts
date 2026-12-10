@@ -36,6 +36,10 @@ export const CONFIG = {
   shopSize: 3,
   shopConsumables: 3,
   rerollCost: 1,
+  /** カード選択中の上乗せ (レイズ) の上限: 掛け金の合計は DEAL 時の額 × これ まで */
+  raiseMaxMul: 2,
+  /** レイズ手数料: 上乗せした分は配当計算でこの割合しか効かない */
+  raisePayRatio: 0.8,
   /** 売却・下取り価格 = 購入価格 × sellRatio (切り捨て、最低1) */
   sellRatio: 0.5,
   prices: { common: 3, uncommon: 5, rare: 8, legendary: 12 },

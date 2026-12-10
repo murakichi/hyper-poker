@@ -183,21 +183,39 @@ describe('item boosts on one pair, fever only from two pair', () => {
 });
 
 describe('raise during card selection', () => {
-  it('can raise up to all coins and back down to the deal bet, never below', () => {
+  it('can raise up to 2x the deal bet and back down to it, never below', () => {
     const g = new Game(11);
     g.startStage();
     g.deal(20);
     expect(g.coins).toBe(80);
-    expect(g.setRaise(50)).toBe(30);
-    expect(g.bet).toBe(50);
-    expect(g.coins).toBe(50);
+    expect(g.setRaise(30)).toBe(10);
+    expect(g.bet).toBe(30);
+    expect(g.coins).toBe(70);
+    expect(g.payBase).toBe(28); // 20 + 10×0.8
     g.setRaise(1000);
-    expect(g.bet).toBe(100);
-    expect(g.coins).toBe(0);
+    expect(g.bet).toBe(40); // DEAL 時の2倍まで
+    expect(g.coins).toBe(60);
     g.setRaise(5);
     expect(g.bet).toBe(20);
     expect(g.coins).toBe(80);
     const back = Game.fromJSON(JSON.parse(JSON.stringify(g.toJSON())));
     expect(back.dealBet).toBe(20);
+  });
+});
+
+describe('raise fee', () => {
+  it('raised part pays at 80%', () => {
+    const g = new Game(11);
+    g.startStage();
+    g.deal(50);
+    g.setRaise(100);
+    g.hand = [
+      { id: 'a', rank: 5, suit: 'H' }, { id: 'b', rank: 5, suit: 'S' }, { id: 'c', rank: 9, suit: 'D' },
+      { id: 'd', rank: 9, suit: 'C' }, { id: 'e', rank: 2, suit: 'H' },
+    ] as never;
+    const { result } = g.settle();
+    expect(result.bet).toBe(100);
+    expect(result.base).toBe(90);
+    expect(result.total).toBe(Math.floor(90 * 2 * result.fever));
   });
 });
