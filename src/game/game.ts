@@ -372,6 +372,14 @@ export class Game {
       shopFresh: false,
     });
     g.nextUid = d.nextUid;
+    // 巨大数対応前のセーブで Infinity/NaN になっていたもの (JSON では null) は、そのステージに到達した最低額で救済する
+    if (d.coins == null) {
+      g.coins = g.prevQuota;
+      if (g.phase === 'draw') g.phase = 'bet';
+      g.bet = Big.ZERO;
+      g.dealBet = Big.ZERO;
+      g.hand = [];
+    }
     const def = (id: string | null) => (id ? ITEM_LOOKUP(id) : null);
     g.shop = d.shop.map(def);
     g.shopConsumables = d.shopConsumables.map(def);

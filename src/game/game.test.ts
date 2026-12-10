@@ -334,4 +334,16 @@ describe('huge numbers', () => {
     expect(back.stats.bestHandScore.eq(g.stats.bestHandScore)).toBe(true);
     // seed 7 ではステージ1650 / 4919ゲーム目、ノルマにあと 0.02% 届かず終わる
   });
+
+  it('rescues an old save whose coins overflowed to Infinity (stored as null)', () => {
+    const g = new Game(8);
+    g.startStage();
+    g.stage = 120;
+    const raw = JSON.parse(JSON.stringify({ ...g.toJSON(), coins: Infinity, bet: NaN }));
+    expect(raw.coins).toBeNull();
+    const back = Game.fromJSON(raw);
+    expect(back.coins.eq(back.prevQuota)).toBe(true);
+    expect(back.coins.isSmall).toBe(false);
+    expect(back.isOver).toBe(false);
+  });
 });
