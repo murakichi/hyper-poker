@@ -187,6 +187,32 @@ class Sfx {
     this.noise(0.3, 0.15, 7000, { slide: 2000 });
   }
 
+  /** 心音の1拍 (ラストゲーム中ループ) */
+  thump(i = 0) {
+    this.tone(i % 2 ? 52 : 62, 0.18, 'sine', 0.55, { slide: 34 });
+    this.noise(0.05, 0.08, 180, { type: 'lowpass' });
+  }
+  /** ラストゲーム突入のサイレン */
+  siren() {
+    for (let k = 0; k < 3; k++) {
+      this.tone(620, 0.22, 'sawtooth', 0.07, { delay: k * 0.45, slide: 980 });
+      this.tone(980, 0.22, 'sawtooth', 0.07, { delay: k * 0.45 + 0.22, slide: 620 });
+    }
+    this.tone(45, 1.4, 'sine', 0.5, { slide: 30 });
+    this.noise(0.6, 0.25, 200, { type: 'lowpass' });
+  }
+  /** 逆転クリア */
+  clutch() {
+    this.noise(0.4, 0.4, 6000, { slide: 300 });
+    this.tone(40, 0.8, 'sine', 0.7, { slide: 25 });
+    [0, 4, 7, 12, 16, 19, 24, 28, 31, 36].forEach((s, i) => this.tone(st(392, s), 0.4, 'square', 0.06, { delay: 0.15 + i * 0.05 }));
+    [0, 4, 7, 12].forEach((s) => this.tone(st(523, s), 1.4, 'sawtooth', 0.05, { delay: 0.7 }));
+  }
+  /** ラストゲーム敗北: 心停止 */
+  flatline() {
+    this.tone(62, 0.18, 'sine', 0.55, { slide: 34 });
+    this.tone(1000, 1.6, 'sine', 0.09, { delay: 0.35 });
+  }
   gameOver() {
     [0, -1, -2, -3, -7, -12].forEach((s, i) => this.tone(st(330, s), 0.35, 'sawtooth', 0.08, { delay: i * 0.18 }));
     this.tone(60, 2, 'sine', 0.4, { slide: 30, delay: 0.9 });

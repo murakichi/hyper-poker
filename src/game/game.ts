@@ -38,6 +38,8 @@ export class Game {
   drawsLeft = 0;
   phase: Phase = 'bet';
   bet = 0;
+  /** DEAL 時の掛け金。カード選択中の上乗せはこれ未満には下げられない */
+  dealBet = 0;
   deck: Card[] = [];
   hand: Card[] = [];
   items: ItemInstance[] = [];
@@ -121,12 +123,32 @@ export class Game {
     bet = Math.floor(bet);
     this.coins -= bet;
     this.bet = bet;
+    this.dealBet = bet;
     this.stats.maxBet = Math.max(this.stats.maxBet, bet);
     this.deck = this.rng.shuffle(createDeck());
     this.hand = Array.from({ length: CONFIG.handSize }, () => this.drawOne());
     this.drawsLeft = this.modifiers.draws;
     this.phase = 'draw';
     return [...this.hand];
+  }
+
+  /** カード選択中に変更できる掛け金の範囲 (DEAL 時の額 〜 手持ち全部) */
+  get raiseRange(): { min: number; max: number } {
+    return { min: this.dealBet, max: this.bet + Math.floor(this.coins) };
+  }
+  canRaise(): boolean {
+    return this.phase === 'draw' && this.coins >= 1;
+  }
+  /** カード選択中の掛け金変更 (上乗せのみ。DEAL 時の額までは戻せる)。実際の差額を返す */
+  setRaise(newBet: number): number {
+    if (this.phase !== 'draw') return 0;
+    const { min, max } = this.raiseRange;
+    const b = Math.max(min, Math.min(max, Math.floor(newBet)));
+    const diff = b - this.bet;
+    this.coins -= diff;
+    this.bet = b;
+    this.stats.maxBet = Math.max(this.stats.maxBet, b);
+    return diff;
   }
 
   /**
@@ -286,7 +308,7 @@ export class Game {
       seed: this.seed,
       rng: this.rng.state,
       stage: this.stage, coins: this.coins, tickets: this.tickets,
-      gamesLeft: this.gamesLeft, drawsLeft: this.drawsLeft, phase: this.phase, bet: this.bet,
+      gamesLeft: this.gamesLeft, drawsLeft: this.drawsLeft, phase: this.phase, bet: this.bet, dealBet: this.dealBet,
       deck: this.deck, hand: this.hand, items: this.items,
       shop: this.shop.map((d) => d?.id ?? null),
       shopConsumables: this.shopConsumables.map((d) => d?.id ?? null),
@@ -301,7 +323,7 @@ export class Game {
     g.rng.state = d.rng;
     Object.assign(g, {
       stage: d.stage, coins: d.coins, tickets: d.tickets, gamesLeft: d.gamesLeft, drawsLeft: d.drawsLeft,
-      phase: d.phase, bet: d.bet, deck: d.deck, hand: d.hand, items: d.items,
+      phase: d.phase, bet: d.bet, dealBet: d.dealBet ?? d.bet, deck: d.deck, hand: d.hand, items: d.items,
       handMul: { ...g.handMul, ...d.handMul }, suitMul: { ...g.suitMul, ...d.suitMul },
       suitBonus: { ...g.suitBonus, ...(d.suitBonus ?? {}) }, nextPayMul: d.nextPayMul ?? 1,
       playCounts: { ...g.playCounts, ...d.playCounts }, streak: d.streak, stats: { ...g.stats, ...d.stats },
@@ -328,6 +350,7 @@ export interface SaveData {
   drawsLeft: number;
   phase: Phase;
   bet: number;
+  dealBet?: number;
   deck: Card[];
   hand: Card[];
   items: ItemInstance[];

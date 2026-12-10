@@ -181,3 +181,23 @@ describe('item boosts on one pair, fever only from two pair', () => {
     expect(r.total).toBe(40);
   });
 });
+
+describe('raise during card selection', () => {
+  it('can raise up to all coins and back down to the deal bet, never below', () => {
+    const g = new Game(11);
+    g.startStage();
+    g.deal(20);
+    expect(g.coins).toBe(80);
+    expect(g.setRaise(50)).toBe(30);
+    expect(g.bet).toBe(50);
+    expect(g.coins).toBe(50);
+    g.setRaise(1000);
+    expect(g.bet).toBe(100);
+    expect(g.coins).toBe(0);
+    g.setRaise(5);
+    expect(g.bet).toBe(20);
+    expect(g.coins).toBe(80);
+    const back = Game.fromJSON(JSON.parse(JSON.stringify(g.toJSON())));
+    expect(back.dealBet).toBe(20);
+  });
+});
