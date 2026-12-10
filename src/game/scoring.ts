@@ -51,7 +51,7 @@ export interface ScoreCtx {
   readonly base: number;
   readonly mult: number;
   addBase(n: number, src: StepSource): void;
-  /** 倍率アップが効く役か (ツーペア以上)。false のとき addMult / xMult は何もしない */
+  /** 倍率アップが効く役か (ワンペア以上)。false (ノーペア) のとき addMult / xMult は何もしない */
   readonly boostable: boolean;
   addMult(n: number, src: StepSource): void;
   xMult(n: number, src: StepSource): void;
@@ -59,10 +59,13 @@ export interface ScoreCtx {
   addMultAlways(n: number, src: StepSource): void;
 }
 
-/** 倍率アップ (アイテム・強化・FEVER) が効くのはツーペア以上。ワンペアは常に ×1 (掛け金が戻るだけ) */
-export const BOOST_MIN_TIER = HANDS.TWO_PAIR.tier;
+/** アイテム (ストック・即時消費) による倍率アップはワンペア以上に効く。ノーペアは負けのまま */
 export function isBoostable(type: HandType): boolean {
-  return HANDS[type].tier >= BOOST_MIN_TIER;
+  return type !== 'HIGH_CARD';
+}
+/** FEVER が倍率として乗るのはツーペア以上 (ワンペアは連勝数を伸ばすだけ) */
+export function feverApplies(type: HandType): boolean {
+  return HANDS[type].tier >= HANDS.TWO_PAIR.tier;
 }
 
 export function computeScore(game: Game, cards: Card[], bet: number): ScoreResult {
@@ -71,7 +74,7 @@ export function computeScore(game: Game, cards: Card[], bet: number): ScoreResul
   let base = bet;
   // 払い戻し倍率は即時消費アイテムで永続的に強化されている (game.handMul)
   const boostable = isBoostable(type);
-  let mult = boostable ? game.payFor(type) : HANDS[type].pay;
+  let mult = game.payFor(type);
   steps.push({ src: { kind: 'hand' }, fx: 'hand', label: HANDS[type].name, base, mult });
 
   const ctx: ScoreCtx = {
@@ -135,7 +138,7 @@ export function computeScore(game: Game, cards: Card[], bet: number): ScoreResul
   const handWin = type !== 'HIGH_CARD';
   const feverBroken = !handWin && game.streak > 0;
   const newStreak = handWin ? game.streak + 1 : 0;
-  const fever = boostable ? 1 + newStreak * game.feverStep : 1;
+  const fever = feverApplies(type) ? 1 + newStreak * game.feverStep : 1;
   const total = mult > 0 ? Math.floor(base * mult * fever) : 0;
   const win = total > 0;
   return { type, bet, scoring, steps, base, mult, fever, newStreak, feverBroken, win, total };

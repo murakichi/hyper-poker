@@ -92,7 +92,7 @@ const STOCK_ITEMS: Omit<ItemDef, 'kind'>[] = [
   },
   {
     id: 'pairPro', name: 'ペア職人', icon: '👯', rarity: 'common',
-    desc: 'ペアを含む役 (ツーペア以上) で 配当 +1倍',
+    desc: 'ペアを含む役で 配当 +1倍',
     onScoreHand(ctx, inst) { if (containsPair(ctx.hand)) ctx.addMult(1, src(inst)); },
   },
   {
@@ -170,10 +170,9 @@ const STOCK_ITEMS: Omit<ItemDef, 'kind'>[] = [
 ];
 
 /** 即時消費アイテム。役ごと・スートごとの強化は自動生成 */
-/** 強化対象はツーペア以上 (ワンペアは ×1 固定) */
-const PAY_HANDS: HandType[] = HAND_TYPES.filter((t) => HANDS[t].tier >= HANDS.TWO_PAIR.tier);
+const PAY_HANDS: HandType[] = HAND_TYPES.filter((t) => t !== 'HIGH_CARD');
 const HAND_ICON: Partial<Record<HandType, string>> = {
-  TWO_PAIR: '👥', THREE: '3️⃣', STRAIGHT: '➡️', FLUSH: '🌊',
+  PAIR: '2️⃣', TWO_PAIR: '👥', THREE: '3️⃣', STRAIGHT: '➡️', FLUSH: '🌊',
   FULL_HOUSE: '🏠', FOUR: '4️⃣', STRAIGHT_FLUSH: '⚡', ROYAL_FLUSH: '👑',
 };
 const CONSUMABLES: Omit<ItemDef, 'kind'>[] = [

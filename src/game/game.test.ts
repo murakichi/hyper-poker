@@ -81,10 +81,10 @@ describe('consumables and save', () => {
     const g = new Game(7);
     g.startStage();
     g.tickets = 50;
-    g.shopConsumables = [getItemDef('boost_TWO_PAIR'), getItemDef('suit_H'), null];
+    g.shopConsumables = [getItemDef('boost_PAIR'), getItemDef('suit_H'), null];
     g.buyConsumable(0);
     g.buyConsumable(1);
-    expect(g.payFor('TWO_PAIR')).toBeCloseTo(2.2);
+    expect(g.payFor('PAIR')).toBeCloseTo(1.1);
     expect(g.suitMul.H).toBeCloseTo(1.05);
     expect(g.items).toHaveLength(0);
     expect(g.shopConsumables[0]).toBeNull();
@@ -147,7 +147,7 @@ describe('selling', () => {
   });
 });
 
-describe('boosts apply only to two pair or better', () => {
+describe('item boosts on one pair, fever only from two pair', () => {
   const C = (id: string, rank: number, suit: 'S' | 'H' | 'D' | 'C') => ({ id, rank, suit });
   const setup = () => {
     const g = new Game(3);
@@ -159,10 +159,11 @@ describe('boosts apply only to two pair or better', () => {
     g.handMul.PAIR = 3;
     return g;
   };
-  it('one pair pays exactly the bet but continues the streak', () => {
+  it('one pair gets item boosts but no fever, and continues the streak', () => {
     const g = setup();
     const r = computeScore(g, [C('a', 5, 'H'), C('b', 5, 'S'), C('c', 9, 'D'), C('d', 12, 'C'), C('e', 2, 'H')] as never, 100);
-    expect(r.total).toBe(100);
+    // 1×3 (handMul) ×2 (♥強化) ×1.5 (goldenX) +1 (pairPro) ×2 (次ゲーム) = 20 → 2000
+    expect(r.total).toBe(2000);
     expect(r.fever).toBe(1);
     expect(r.newStreak).toBe(6);
   });

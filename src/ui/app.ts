@@ -5,7 +5,7 @@ import { evaluateHand, HAND_TYPES, HANDS, nearMiss } from '../game/hands';
 import { describeItem, getItemDef, priceOf, RARITY_LABEL, sellValueOf, type ItemDef } from '../game/items';
 import { parseSeed, randomSeed, seedToString } from '../game/rng';
 import type { ScoreResult, StepSource } from '../game/scoring';
-import { isBoostable } from '../game/scoring';
+import { feverApplies } from '../game/scoring';
 import { fmt, fmtMult } from '../format';
 import { sfx } from '../fx/audio';
 import { center, flash, floatText, pop, settings, shake, tween, vibrate, wait } from '../fx/effects';
@@ -235,7 +235,7 @@ export class App {
             <li><b>掛け金</b>を決めて DEAL → 5枚配られる</li>
             <li><b>交換したいカード</b>をタップして選ぶ → 交換ボタンで1回だけ引き直し</li>
             <li>完成した役の<b>配当倍率 × 掛け金</b>が払い戻される (ワンペアは掛け金が戻るだけ)</li>
-            <li>アイテム・強化・FEVER の<b>倍率アップはツーペア以上</b>にだけ効く</li>
+            <li>アイテムの倍率アップはワンペア以上に効く。<b>FEVER 倍率はツーペア以上</b>だけ</li>
             <li>ワンペア以上を<b>連続で作る</b>と FEVER が溜まる (ノーペアでリセット)</li>
             <li>各ステージ <b>${CONFIG.gamesPerStage}ゲーム以内</b>に所持コインをノルマまで増やせばクリア</li>
             <li>1ゲームごと・ステージクリアごとに <b>🎫チケット</b>。ショップでアイテムを買える</li>
@@ -1289,11 +1289,10 @@ export class App {
     const g = this.game;
     this.el.paytable.innerHTML = PAY_HANDS.map((t) => {
       const pay = g.payFor(t);
-      const fixed = !isBoostable(t);
-      const boosted = !fixed && g.handMul[t] > 1.0001;
-      const cls = [t === highlight ? 'on' : '', t === highlight && win ? 'win' : '', boosted ? 'boosted' : '', fixed ? 'fixed' : ''].join(' ');
-      const title = fixed ? ' title="ワンペアは掛け金が戻るだけ。アイテム・強化・FEVER は効きません"' : '';
-      return `<div class="pt-row ${cls}" data-type="${t}"${title}><span>${SHORT_NAME[t] ?? HANDS[t].name}</span><b>×${fmtMult(Math.round(pay * 100) / 100)}${fixed ? '<i>固定</i>' : ''}</b></div>`;
+      const boosted = g.handMul[t] > 1.0001;
+      const cls = [t === highlight ? 'on' : '', t === highlight && win ? 'win' : '', boosted ? 'boosted' : ''].join(' ');
+      const title = feverApplies(t) ? '' : ' title="ワンペアには FEVER 倍率が乗りません (連勝数は伸びます)"';
+      return `<div class="pt-row ${cls}" data-type="${t}"${title}><span>${SHORT_NAME[t] ?? HANDS[t].name}</span><b>×${fmtMult(Math.round(pay * 100) / 100)}</b></div>`;
     }).join('');
   }
 

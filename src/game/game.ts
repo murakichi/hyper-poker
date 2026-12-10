@@ -86,10 +86,8 @@ export class Game {
   log(msg: string) { this.messages.push(msg); }
 
   /** 役の現在の払い戻し倍率 */
-  /** 実効配当倍率。強化はツーペア以上のみ有効 (ワンペアは ×1 固定) */
-  payFor(type: HandType): number {
-    return HANDS[type].tier >= HANDS.TWO_PAIR.tier ? HANDS[type].pay * this.handMul[type] : HANDS[type].pay;
-  }
+  /** 実効配当倍率 (即時消費アイテムの強化込み) */
+  payFor(type: HandType): number { return HANDS[type].pay * this.handMul[type]; }
 
   /** ステージ開始。アイテム由来のコイン獲得を返す */
   startStage(): { uid: number; coins: number }[] {
