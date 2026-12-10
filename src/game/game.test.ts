@@ -297,3 +297,11 @@ describe('insurance stacking', () => {
     expect(computeScore(g, lose, 1000).total).toBeLessThan(1000);
   });
 });
+
+describe('quota curve', () => {
+  it('stage 1 is above the starting coins and quotas always grow', async () => {
+    const { quotaFor, CONFIG } = await import('./config');
+    expect(quotaFor(1)).toBeGreaterThan(CONFIG.startCoins);
+    for (let s = 1; s < 40; s++) expect(quotaFor(s + 1)).toBeGreaterThan(quotaFor(s));
+  });
+});

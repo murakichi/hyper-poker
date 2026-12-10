@@ -20,6 +20,8 @@ export const CONFIG = {
    * 成長率を加速させて (超指数関数) 後半ほど厳しくする
    */
   quotaAccel: 1.15,
+  /** 序盤の緩和: ステージ1,2,3,4 のノルマにこの倍率を掛ける (5以降は等倍)。ステージ1は開始コインより上に保つこと */
+  quotaEarlyEase: [0.92, 0.83, 0.85, 0.9],
   /** 連続で勝つごとに上がるフィーバー倍率 */
   feverStep: 0.1,
 
@@ -53,7 +55,8 @@ export function quotaFor(stage: number): number {
   const n = stage - 1;
   // base × Π_{i=0}^{n-1} (growth × accel^i) = base × growth^n × accel^(n(n-1)/2)
   const logQ = Math.log(CONFIG.quotaBase) + n * Math.log(CONFIG.quotaGrowth) + ((n * (n - 1)) / 2) * Math.log(CONFIG.quotaAccel);
-  return Math.round(Math.exp(logQ));
+  const ease = CONFIG.quotaEarlyEase[n] ?? 1;
+  return Math.round(Math.exp(logQ) * ease);
 }
 
 export function slotsAt(stage: number): number {
