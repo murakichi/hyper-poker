@@ -41,6 +41,8 @@ export class App {
   private displayedCoins = 0;
   /** ratio が数値なら「所持コインの◯%」で毎ゲーム自動追従、null なら固定額 */
   private betMode: { ratio: number | null; value: number } = { ratio: CONFIG.defaultBetRatio, value: 0 };
+  /** ラストゲームで自動 ALL IN にする前の掛け金設定 (次のステージで元に戻す) */
+  private betBeforeLastGame: { ratio: number | null; value: number } | null = null;
   private fx: Particles;
 
   private el = {
@@ -165,6 +167,7 @@ export class App {
     if (this.game.phase === 'bet') {
       await this.openShop();
       this.busy = false;
+      this.applyLastGameBet();
       this.renderBet();
       this.updateControls();
     } else {
@@ -271,6 +274,7 @@ export class App {
     this.clearMarks();
     this.slots.forEach((s) => (s.innerHTML = ''));
     this.betMode = { ratio: CONFIG.defaultBetRatio, value: 0 };
+    this.betBeforeLastGame = null;
     (window as unknown as { __hp: unknown }).__hp = { app: this, game: this.game };
   }
 
@@ -317,13 +321,31 @@ export class App {
     document.body.dataset.phase = 'bet';
     this.slots.forEach((s) => s.firstElementChild?.classList.add('spent'));
     this.clearMarks();
+    const lastGame = this.applyLastGameBet();
     this.el.handName.className = 'hand-name dim';
-    this.el.handName.innerHTML = `掛け金を決めて <b>DEAL</b>${g.nextPayMul > 1 ? `<small class="boost">⚡ 次のゲームの払い戻し ×${g.nextPayMul}</small>` : ''}`;
+    this.el.handName.innerHTML = `掛け金を決めて <b>DEAL</b>${lastGame ? '<small class="boost">🔥 ラストゲーム: ALL IN にセット済み</small>' : ''}${g.nextPayMul > 1 ? `<small class="boost">⚡ 次のゲームの払い戻し ×${g.nextPayMul}</small>` : ''}`;
     this.el.feverX.className = 'fever-x';
     this.renderHUD();
     this.busy = false;
     this.renderBet();
     this.save();
+  }
+
+  /**
+   * ステージ最後のゲームはデフォルトで ALL IN。
+   * ラストゲームの時点でノルマ未達 = 外せば GAME OVER なので、出し惜しみする理由がない。
+   * ゲーム数が増えた (⏱️ 購入) / 次ステージに進んだら元の設定に戻す
+   */
+  private applyLastGameBet(): boolean {
+    const lastGame = this.game.gamesLeft === 1;
+    if (lastGame && !this.betBeforeLastGame) {
+      this.betBeforeLastGame = this.betMode;
+      this.betMode = { ratio: 1, value: 0 };
+    } else if (!lastGame && this.betBeforeLastGame) {
+      this.betMode = this.betBeforeLastGame;
+      this.betBeforeLastGame = null;
+    }
+    return lastGame;
   }
 
   private enterDrawPhase() {
