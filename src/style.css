@@ -626,3 +626,9 @@ body.odds-open .btn-odds { display: none; }
 .id-pos { font-size: 13px; font-weight: 900; color: #fff; min-width: 5em; text-align: center; }
 .id-order-note { display: block; font-size: 10px; color: #ffffff88; margin-bottom: 6px; }
 .cp-head span { white-space: nowrap; }
+
+.id-diff { margin: 4px 0 8px; padding: 6px 10px; border-radius: 10px; background: rgba(255, 255, 255, .06); text-align: left; font-size: 11px; color: #fff; }
+.id-diff > b { display: block; font-size: 10px; color: #ff8095; letter-spacing: .1em; margin-bottom: 2px; }
+.id-diff ul { margin: 0; padding-left: 1.1em; display: flex; flex-direction: column; gap: 1px; }
+.id-diff s { color: #ffffff77; }
+.id-diff small, .id-diff span { color: #ffffffaa; }

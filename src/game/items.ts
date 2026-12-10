@@ -57,6 +57,8 @@ export interface ItemDef {
   onStageStart?(game: Game, inst: ItemInstance): number | void;
   /** 取得した瞬間に1回 */
   onAcquire?(game: Game, inst: ItemInstance): void;
+  /** 売値の上乗せ (育つアイテムなど) */
+  sellBonus?(inst: ItemInstance): number;
   /** 常時効果 (ゲーム数・ドロー回数など) */
   modify?(m: Modifiers, inst: ItemInstance): void;
 }
@@ -108,7 +110,7 @@ const STOCK_ITEMS: Omit<ItemDef, 'kind'>[] = [
   // ---------- UNCOMMON ----------
   {
     id: 'extraGame', name: 'もう一勝負', icon: '✋', rarity: 'uncommon',
-    desc: 'ステージごとのゲーム数 +1',
+    desc: '持っている間 ステージのゲーム数 +1 (途中で買えばすぐ +1、手放すと -1)',
     modify(m) { m.games += 1; },
   },
   {
@@ -160,7 +162,8 @@ const STOCK_ITEMS: Omit<ItemDef, 'kind'>[] = [
   },
   {
     id: 'perpetual', name: '無限機関', icon: '♾️', rarity: 'legendary',
-    desc: (inst) => `勝つたび成長する。配当 ×(1 + 0.1×勝利数)${inst ? `  [現在 ×${(1 + 0.1 * (inst.data.n ?? 0)).toFixed(1)}]` : ''}`,
+    desc: (inst) => `勝つたび成長する。配当 ×(1 + 0.1×勝利数)。売値も1勝ごとに +1🎫${inst ? `  [現在 ×${(1 + 0.1 * (inst.data.n ?? 0)).toFixed(1)}]` : ''}`,
+    sellBonus: (inst) => inst.data.n ?? 0,
     onScoreHand(ctx, inst) {
       if (ctx.mult <= 0) return;
       inst.data.n = (inst.data.n ?? 0) + 1;
@@ -268,8 +271,8 @@ export function priceOf(def: ItemDef): number {
   return def.price ?? (def.kind === 'consume' ? CONFIG.consumablePrice : CONFIG.prices[def.rarity]);
 }
 
-export function sellValueOf(def: ItemDef): number {
-  return Math.max(1, Math.floor(priceOf(def) * CONFIG.sellRatio));
+export function sellValueOf(def: ItemDef, inst?: ItemInstance): number {
+  return Math.max(1, Math.floor(priceOf(def) * CONFIG.sellRatio)) + (inst && def.sellBonus ? def.sellBonus(inst) : 0);
 }
 
 /** レアリティ重み付きで、重複しない n 個の候補を選ぶ */

@@ -239,5 +239,5 @@ export function whatIf(game: Game, apply: (shadow: Game) => void, opts?: { perTy
   shadow.playCounts = { ...game.playCounts };
   for (const k of ['coins', 'tickets', 'gamesLeft', 'streak', 'nextPayMul', 'nextUid'] as const) (shadow as unknown as Record<string, number>)[k] = game[k];
   apply(shadow);
-  return { profiles: handProfiles(shadow, opts), rates: suitRates(shadow) };
+  return { profiles: handProfiles(shadow, opts), rates: suitRates(shadow), mods: shadow.modifiers };
 }

@@ -296,14 +296,27 @@ export class Game {
   sell(uid: number): number {
     const inst = this.items.find((i) => i.uid === uid);
     if (!inst || !this.canSell) return 0;
-    const value = sellValueOf(getItemDef(inst.defId));
+    const value = sellValueOf(getItemDef(inst.defId), inst);
     this.removeItem(uid);
     this.tickets += value;
     return value;
   }
 
   removeItem(uid: number) {
-    this.items = this.items.filter((i) => i.uid !== uid);
+    this.withGamesAdjust(() => {
+      this.items = this.items.filter((i) => i.uid !== uid);
+    });
+  }
+
+  /**
+   * ゲーム数を増やすアイテムは「持っている間」だけ効く。
+   * ステージ途中で手に入れたら残りゲームを増やし、手放したら減らす (最低1は残す) → 売り抜けできない
+   */
+  private withGamesAdjust(change: () => void) {
+    const before = this.modifiers.games;
+    change();
+    const diff = this.modifiers.games - before;
+    if (diff && this.gamesLeft > 0) this.gamesLeft = Math.max(1, this.gamesLeft + diff);
   }
 
   /** アイテムの並び替え。効果は左 (先頭) から順に発動するので、+倍 と ×倍 の順番で結果が変わる */
@@ -318,7 +331,7 @@ export class Game {
   acquire(def: ItemDef): ItemInstance {
     if (this.slotsFull) throw new Error('item slots full');
     const inst: ItemInstance = { uid: this.nextUid++, defId: def.id, data: {} };
-    this.items.push(inst);
+    this.withGamesAdjust(() => this.items.push(inst));
     def.onAcquire?.(this, inst);
     return inst;
   }

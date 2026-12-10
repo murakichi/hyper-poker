@@ -2,7 +2,7 @@ import { computeScore } from './scoring';
 import { describe, expect, it } from 'vitest';
 import { Game } from './game';
 import { CONFIG, slotsAt } from './config';
-import { getItemDef } from './items';
+import { getItemDef, sellValueOf } from './items';
 
 describe('five card draw flow', () => {
   it('deal takes the bet, draw keeps held cards in place, settle pays and gives a ticket', () => {
@@ -244,5 +244,33 @@ describe('raise only on no pair', () => {
     expect(g.canRaise()).toBe(true);
     g.drawsLeft = 0;
     expect(g.canRaise()).toBe(false);
+  });
+});
+
+describe('hold-only effects when items leave', () => {
+  it('extra game item adds a game when bought mid-stage and removes it when sold', () => {
+    const g = new Game(21);
+    g.startStage();
+    const base = g.gamesLeft;
+    g.tickets = 99;
+    const inst = g.acquire(getItemDef('extraGame'));
+    expect(g.gamesLeft).toBe(base + 1);
+    g.gamesLeft = 3;
+    g.sell(inst.uid);
+    expect(g.gamesLeft).toBe(2);
+    const again = g.acquire(getItemDef('extraGame'));
+    g.gamesLeft = 1;
+    g.sell(again.uid);
+    expect(g.gamesLeft).toBe(1); // 最低1は残す
+  });
+  it('perpetual sells for more as it grows', () => {
+    const g = new Game(21);
+    g.startStage();
+    const inst = g.acquire(getItemDef('perpetual'));
+    const base = sellValueOf(getItemDef('perpetual'));
+    inst.data.n = 7;
+    const before = g.tickets;
+    expect(g.sell(inst.uid)).toBe(base + 7);
+    expect(g.tickets).toBe(before + base + 7);
   });
 });

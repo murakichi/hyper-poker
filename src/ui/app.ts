@@ -1277,7 +1277,7 @@ export class App {
               const d = getItemDef(inst.defId);
               return `<button class="rp-item rarity-${d.rarity}" data-uid="${inst.uid}">
                 <span class="rp-icon">${d.icon}</span>
-                <span class="rp-text"><b>${d.name} <em>+${sellValueOf(d)}🎫</em></b><small>${describeItem(d, inst)}</small></span>
+                <span class="rp-text"><b>${d.name} <em>+${sellValueOf(d, inst)}🎫</em></b><small>${describeItem(d, inst)}</small></span>
               </button>`;
             })
             .join('')}
@@ -1377,7 +1377,7 @@ export class App {
     const inst = g.items.find((i) => i.uid === uid);
     if (!inst) return Promise.resolve(false);
     const d = getItemDef(inst.defId);
-    const value = sellValueOf(d);
+    const value = sellValueOf(d, inst);
     sfx.click();
     const panel = document.createElement('div');
     panel.className = 'replace-panel item-detail';
@@ -1393,6 +1393,7 @@ export class App {
           <button class="btn btn-ghost" data-act="right">▶</button>
         </div>
         <small class="id-order-note">効果は左から順に発動 (+倍 を ×倍 より先に置くと伸びる)</small>
+        <div class="id-diff"><b>手放すと</b><span class="cp-calc">計算中…</span></div>
         <button class="btn btn-sell" data-act="sell" ${g.canSell ? '' : 'disabled'}>売る <b>+${value} 🎫</b></button>
         <button class="btn btn-ghost" data-act="cancel">閉じる</button>
       </div>`;
@@ -1405,6 +1406,33 @@ export class App {
       panel.querySelector<HTMLButtonElement>('[data-act="right"]')!.disabled = !g.canSell || idx >= g.items.length - 1;
     };
     updatePos();
+    // 手放したら何が変わるか (売る前の確認)
+    setTimeout(() => {
+      if (!panel.isConnected) return;
+      const opts = { perType: 160, deals: 2000 };
+      const now = whatIf(g, () => {}, opts);
+      const gone = whatIf(g, (s) => { s.items = s.items.filter((i) => i.uid !== uid); }, opts);
+      const handLines: string[] = [];
+      const lines: string[] = [];
+      const x = (v: number) => (v > 0 ? '×' + fmtMult(Math.round(v * 100) / 100) : '×0');
+      for (const a of now.profiles) {
+        const b = gone.profiles.find((p) => p.type === a.type)!;
+        if (Math.abs(a.avg - b.avg) > a.avg * 0.0005 + 1e-9) {
+          const name = a.type === 'HIGH_CARD' ? 'ノーペア' : (SHORT_NAME[a.type] ?? HANDS[a.type].name);
+          handLines.push(`<li>${name} <s>${x(a.avg)}</s> → <b class="${b.avg < a.avg ? 'r' : 'g'}">${x(b.avg)}</b></li>`);
+        }
+      }
+      const m0 = now.mods, m1 = gone.mods;
+      if (m1.games !== m0.games) lines.push(`<li>ステージのゲーム数 <s>${m0.games}</s> → <b class="r">${m1.games}</b>${g.gamesLeft > 0 ? ` (今の残りも ${m1.games - m0.games})` : ''}</li>`);
+      if (m1.draws !== m0.draws) lines.push(`<li>交換回数 <s>${m0.draws}</s> → <b class="r">${m1.draws}</b></li>`);
+      if (m1.ticketsPerGame !== m0.ticketsPerGame) lines.push(`<li>1ゲームのチケット <s>${m0.ticketsPerGame}</s> → <b class="r">${m1.ticketsPerGame}</b></li>`);
+      if (m1.feverStepMul !== m0.feverStepMul) lines.push(`<li>FEVER 上昇 <s>×${m0.feverStepMul}</s> → <b class="r">×${m1.feverStepMul}</b> (今の FEVER ×${g.fever.toFixed(2)} → ×${(1 + g.streak * CONFIG.feverStep * m1.feverStepMul).toFixed(2)})</li>`);
+      if (d.onStageStart) lines.push('<li>ステージ開始時の効果がなくなる</li>');
+      if (d.sellBonus && d.sellBonus(inst) > 0) lines.push(`<li>育てた分 (${d.sellBonus(inst)}勝) は失われ、売値に +${d.sellBonus(inst)}🎫 で上乗せ</li>`);
+      lines.push(...handLines); // ゲーム数などの特殊効果を先に見せる
+      const box = panel.querySelector('.id-diff');
+      if (box) box.innerHTML = `<b>手放すと</b>${lines.length ? `<ul>${lines.slice(0, 8).join('')}</ul>${lines.length > 8 ? `<small>ほか ${lines.length - 8} 件</small>` : ''}` : '<span>払い戻しは変わらない</span>'}`;
+    }, 30);
     return new Promise((resolve) => {
       panel.addEventListener('click', async (ev) => {
         ev.stopPropagation();
