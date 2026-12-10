@@ -6,6 +6,7 @@ import { describeItem, getItemDef, priceOf, RARITY_LABEL, sellValueOf, type Item
 import { parseSeed, randomSeed, seedToString } from '../game/rng';
 import type { ScoreResult, StepSource } from '../game/scoring';
 import { feverApplies } from '../game/scoring';
+import { bestDiscard, oddsFor } from '../game/odds';
 import { fmt, fmtMult } from '../format';
 import { sfx } from '../fx/audio';
 import { center, flash, floatText, pop, settings, shake, tween, vibrate, wait } from '../fx/effects';
@@ -50,6 +51,8 @@ export class App {
 
   private el = {
     app: $('app'),
+    btnOdds: $<HTMLButtonElement>('btn-odds'),
+    odds: $('odds'),
     stage: $('stage'),
     coins: $('coins'),
     coinIco: $('coin-ico'),
@@ -105,6 +108,12 @@ export class App {
     document.addEventListener('pointerdown', () => sfx.unlock(), { capture: true });
     e.btnMain.addEventListener('click', () => void this.onMain());
     e.btnSub.addEventListener('click', () => void this.onSub());
+    e.btnOdds.addEventListener('click', () => this.toggleOdds());
+    e.odds.addEventListener('click', (ev) => {
+      const act = (ev.target as HTMLElement).closest<HTMLElement>('[data-odds]')?.dataset.odds;
+      if (act === 'close') this.toggleOdds(false);
+      else if (act === 'best') this.applyBest();
+    });
     e.betDown.addEventListener('click', () => this.stepBet(-1));
     e.betUp.addEventListener('click', () => this.stepBet(1));
     e.betPanel.querySelectorAll<HTMLButtonElement>('[data-ratio]').forEach((b) =>
@@ -414,6 +423,7 @@ export class App {
     const bet = g.phase === 'bet';
     const e = this.el;
     const editable = this.canEditBet();
+    e.btnOdds.hidden = !(g.phase === 'draw' && g.drawsLeft > 0 && !this.busy);
     e.betPanel.classList.toggle('locked', !editable);
     e.betPanel.querySelectorAll<HTMLButtonElement>('button').forEach((b) => (b.disabled = !editable));
     // カード選択中: DEAL 時の額より下げる操作・上限を超える操作は押せなくする
@@ -508,6 +518,7 @@ export class App {
       this.fx.sparks(p.x, p.y + 30, 6, '#ff3fa4', 4);
     }
     this.updateControls();
+    if (this.oddsOpen) this.renderOdds();
   }
 
   private clearMarks() {
@@ -518,6 +529,7 @@ export class App {
   private async drawCards() {
     const g = this.game;
     this.busy = true;
+    this.toggleOdds(false);
     this.updateControls();
     if (g.drawsLeft <= 0) return this.settle();
     // Game.draw は「残すカード」を受け取る: 選ばれていないカードを渡す
@@ -559,6 +571,7 @@ export class App {
 
   private async settle() {
     const g = this.game;
+    this.toggleOdds(false);
     this.clearMarks();
     const clutch = g.gamesLeft === 1 && g.coins + g.bet < g.quota;
     const { result, tickets } = g.settle();
@@ -1474,6 +1487,107 @@ export class App {
     }).join('');
   }
 
+  // ============================================================
+  // 確率表示 (📊)
+  // ============================================================
+  private oddsOpen = false;
+  private bestCache: { key: string; discard: string[]; ev: number } | null = null;
+
+  private toggleOdds(open = !this.oddsOpen) {
+    if (open === this.oddsOpen) return;
+    this.oddsOpen = open;
+    this.el.odds.hidden = !open;
+    this.el.btnOdds.classList.toggle('on', open);
+    document.body.classList.toggle('odds-open', open);
+    if (open) {
+      sfx.click();
+      this.renderOdds();
+    } else this.slots.forEach((s) => s.firstElementChild?.classList.remove('suggest'));
+  }
+
+  private cardLabel(c: Card) {
+    return `<span class="ol-card s-${c.suit}">${SUIT_SYMBOL[c.suit]}${rankLabel(c.rank)}</span>`;
+  }
+
+  private renderOdds() {
+    const g = this.game;
+    if (g.phase !== 'draw') return this.toggleOdds(false);
+    const o = oddsFor(g, this.marked);
+    const types = HAND_TYPES.slice().reverse().filter((t) => o.prob[t] > 0);
+    const pct = (p: number) => (p >= 0.9995 ? '100' : p < 0.001 ? '<0.1' : (p * 100).toFixed(1));
+    const rows = types
+      .map((t) => {
+        const lose = t === 'HIGH_CARD';
+        const name = lose ? 'ノーペア (負け)' : (SHORT_NAME[t] ?? HANDS[t].name);
+        return `<div class="ol-row ${lose ? 'lose' : ''} tier-${HANDS[t].tier}">
+          <span class="ol-name">${name}</span>
+          <span class="ol-bar"><i style="width:${Math.max(1.5, o.prob[t] * 100)}%"></i></span>
+          <span class="ol-p">${pct(o.prob[t])}%</span>
+          <span class="ol-x">${o.payout[t] > 0 ? '×' + fmtMult(Math.round(o.payout[t] * 100) / 100) : '—'}</span>
+        </div>`;
+      })
+      .join('');
+    const evCls = o.ev >= 1 ? 'plus' : 'minus';
+    const best = this.getBest();
+    const markedIds = [...this.marked].sort().join();
+    const isBest = best && best.discard.slice().sort().join() === markedIds;
+    const bestCards = best ? g.hand.filter((c) => best.discard.includes(c.id)) : [];
+    this.el.odds.innerHTML = `
+      <div class="ol-head">
+        <b>📊 ${o.k === 0 ? 'このまま勝負したら' : `${o.k}枚 交換したら`}</b>
+        <button class="ol-close" data-odds="close">✕</button>
+      </div>
+      <div class="ol-cols"><span>役</span><span></span><span>確率</span><span>払い戻し</span></div>
+      <div class="ol-rows">${rows}</div>
+      <div class="ol-ev ${evCls}">
+        <span>期待値</span><b>×${(Math.round(o.ev * 100) / 100).toFixed(2)}</b>
+        <small>${o.ev >= 1 ? '賭けた額より多く戻る見込み' : '平均すると賭けた額を下回る'}${o.exact ? '' : ' ・ 近似'}</small>
+      </div>
+      <div class="ol-best">
+        ${
+          !best
+            ? '<span class="ol-calc">おすすめを計算中…</span>'
+            : isBest
+              ? `<span>✅ いまの選択がおすすめ (期待値 ×${best.ev.toFixed(2)})</span>`
+              : `<span>おすすめ: ${bestCards.length ? bestCards.map((c) => this.cardLabel(c)).join('') + ' を交換' : 'このまま勝負'} <small>×${best.ev.toFixed(2)}</small></span>
+                 <button class="ol-apply" data-odds="best">選ぶ</button>`
+        }
+      </div>
+      <div class="ol-note">払い戻しはアイテム・強化・FEVER 込み。掛け金に対する倍率</div>`;
+    this.slots.forEach((s, i) => s.firstElementChild?.classList.toggle('suggest', !!best && best.discard.includes(g.hand[i]?.id)));
+  }
+
+  /** おすすめの交換 (32 通りを比較)。重いので手札ごとにキャッシュし、初回は次のフレームで計算 */
+  private getBest() {
+    const g = this.game;
+    const key = g.hand.map((c) => c.id).join() + '|' + g.items.length + '|' + g.streak;
+    if (this.bestCache?.key === key) return this.bestCache;
+    setTimeout(() => {
+      if (!this.oddsOpen || g.phase !== 'draw') return;
+      const k2 = g.hand.map((c) => c.id).join() + '|' + g.items.length + '|' + g.streak;
+      if (k2 !== key || this.bestCache?.key === key) return;
+      this.bestCache = { key, ...bestDiscard(g) };
+      this.renderOdds();
+    }, 30);
+    return null;
+  }
+
+  private applyBest() {
+    const g = this.game;
+    const best = this.getBest();
+    if (!best || this.busy || g.phase !== 'draw') return;
+    this.clearMarks();
+    g.hand.forEach((c, i) => {
+      if (best.discard.includes(c.id)) {
+        this.marked.add(c.id);
+        this.slots[i].firstElementChild?.classList.add('marked');
+      }
+    });
+    sfx.pick();
+    this.updateControls();
+    this.renderOdds();
+  }
+
   private updatePreview() {
     const g = this.game;
     if (g.phase !== 'draw' || g.hand.length !== CONFIG.handSize) return;
@@ -1482,6 +1596,7 @@ export class App {
     hn.className = `hand-name preview tier-${HANDS[type].tier}`;
     hn.innerHTML = `${type === 'HIGH_CARD' ? 'ノーペア' : HANDS[type].name}<small>${g.drawsLeft > 0 ? (g.canRaise() ? '交換したいカードをタップ ・ ノーペアなのでレイズ可' : '交換したいカードをタップ') : ''}</small>`;
     this.renderPaytable(type);
+    if (this.oddsOpen) this.renderOdds();
   }
 
   private renderItems(animateNew = false) {

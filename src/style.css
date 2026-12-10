@@ -529,3 +529,38 @@ body.flatline #app { filter: grayscale(.9); transition: filter .3s; }
 .num-wrap { position: relative; }
 .raise-note { position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: 2px; white-space: nowrap; font-size: 10px; font-weight: 800; color: var(--gold); text-shadow: 0 1px 2px #000; }
 .bet-panel button:disabled { opacity: .3; filter: grayscale(1); cursor: not-allowed; }
+
+/* 📊 確率 */
+.btn-odds { position: absolute; right: 6px; bottom: -4px; z-index: 6; padding: 6px 10px; border-radius: 999px; border: 1px solid #22e6ff88; background: rgba(0, 20, 40, .8); color: #fff; font-size: 12px; font-weight: 900; box-shadow: 0 0 12px #22e6ff55; cursor: pointer; }
+.btn-odds.on { background: var(--cyan); color: #00262e; }
+.btn-odds[hidden] { display: none; }
+.odds-panel { position: absolute; inset: 0 0 4px; z-index: 5; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 14px; background: #0b0020; border: 1px solid #22e6ff66; box-shadow: 0 0 24px #22e6ff33; overflow-y: auto; animation: lb-up .18s ease-out; }
+.odds-panel[hidden] { display: none; }
+.ol-head { display: flex; justify-content: space-between; align-items: center; font-size: 14px; color: var(--cyan); }
+.ol-close { background: none; border: 0; color: #fff; font-size: 16px; cursor: pointer; padding: 0 4px; }
+.ol-cols, .ol-row { display: grid; grid-template-columns: 6.2em 1fr 3.6em 4.4em; gap: 6px; align-items: center; }
+.ol-cols { font-size: 9px; color: #ffffff77; }
+.ol-cols span:nth-child(n+3), .ol-p, .ol-x { text-align: right; }
+.ol-rows { display: flex; flex-direction: column; gap: 2px; }
+.ol-row { font-size: 11px; font-weight: 800; color: #fff; }
+.ol-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ol-bar { height: 7px; border-radius: 4px; background: rgba(255, 255, 255, .08); overflow: hidden; }
+.ol-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--pink)); }
+.ol-row.lose { color: #ff8095; }
+.ol-row.lose .ol-bar i { background: #ff4d6d; }
+.ol-x { color: var(--gold); font-variant-numeric: tabular-nums; }
+.ol-p { font-variant-numeric: tabular-nums; }
+.ol-ev { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; padding: 4px 8px; border-radius: 8px; background: rgba(255, 255, 255, .06); font-size: 12px; font-weight: 900; }
+.ol-ev b { font-size: 20px; }
+.ol-ev.plus b { color: #7cff6b; text-shadow: 0 0 10px #7cff6b88; }
+.ol-ev.minus b { color: #ff8095; }
+.ol-ev small { font-size: 10px; color: #ffffffaa; font-weight: 700; }
+.ol-best { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11px; font-weight: 800; color: #fff; }
+.ol-best small { color: var(--gold); }
+.ol-calc { color: #ffffff88; }
+.ol-card { display: inline-block; margin: 0 2px; padding: 0 4px; border-radius: 4px; background: #fff; color: #111; font-weight: 900; }
+.ol-card.s-H, .ol-card.s-D { color: #e0143c; }
+.ol-apply { flex: none; padding: 4px 12px; border-radius: 999px; border: 0; background: var(--gold); color: #2b1200; font-weight: 900; cursor: pointer; }
+.ol-note { font-size: 9px; color: #ffffff66; }
+body.odds-open .card.suggest:not(.marked) .cface.front { box-shadow: 0 0 0 2px var(--gold), 0 0 14px var(--gold); }
+body.odds-open .card.suggest:not(.marked)::after { content: '交換推奨'; position: absolute; left: 50%; bottom: -20px; transform: translateX(-50%); white-space: nowrap; font-size: 10px; font-weight: 900; color: var(--gold); }
