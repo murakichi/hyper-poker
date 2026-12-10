@@ -104,8 +104,12 @@ const STOCK_ITEMS: Omit<ItemDef, 'kind'>[] = [
   },
   {
     id: 'insurance', name: '保険証券', icon: '🛟', rarity: 'common',
-    desc: '負けても掛け金の 40% が戻る',
-    onScoreHand(ctx, inst) { if (ctx.mult === 0) ctx.addMultAlways(0.4, src(inst)); },
+    desc: '負けても掛け金の 40% が戻る。重ねると「まだ戻っていない分」の40%ずつ増える (2個 64% / 3個 78% …100%には届かない)',
+    // 逓減: 戻り率 = 1 - 0.6^n。何個重ねても負けは必ず少し損 (無敵にはならない)
+    onScoreHand(ctx, inst) {
+      if (ctx.hand !== 'HIGH_CARD' || ctx.mult >= 1) return;
+      ctx.addMultAlways((1 - ctx.mult) * 0.4, src(inst));
+    },
   },
   // ---------- UNCOMMON ----------
   {

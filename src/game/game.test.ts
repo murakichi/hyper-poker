@@ -274,3 +274,26 @@ describe('hold-only effects when items leave', () => {
     expect(g.tickets).toBe(before + base + 7);
   });
 });
+
+describe('insurance stacking', () => {
+  it('stacks with diminishing returns and never refunds the full bet', () => {
+    const lose = [
+      { id: 'a', rank: 5, suit: 'H' }, { id: 'b', rank: 7, suit: 'S' }, { id: 'c', rank: 9, suit: 'D' },
+      { id: 'd', rank: 12, suit: 'C' }, { id: 'e', rank: 2, suit: 'H' },
+    ] as never;
+    const g = new Game(3);
+    g.startStage();
+    const refunds: number[] = [];
+    for (let n = 1; n <= 7; n++) {
+      g.items = Array.from({ length: n }, (_, i) => ({ uid: i + 1, defId: 'insurance', data: {} }));
+      refunds.push(computeScore(g, lose, 1000).total);
+    }
+    expect(refunds.slice(0, 3)).toEqual([400, 640, 784]);
+    expect(refunds[6]).toBe(Math.floor(1000 * (1 - 0.6 ** 7))); // 972
+    expect(refunds.every((r) => r < 1000)).toBe(true);
+    // 少額ベットでも全額は戻らない
+    g.items = Array.from({ length: 20 }, (_, i) => ({ uid: i + 1, defId: 'insurance', data: {} }));
+    expect(computeScore(g, lose, 1).total).toBe(0);
+    expect(computeScore(g, lose, 1000).total).toBeLessThan(1000);
+  });
+});
