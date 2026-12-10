@@ -1,6 +1,7 @@
 import { computeScore } from './scoring';
 import { describe, expect, it } from 'vitest';
 import { Game } from './game';
+import { Big } from './big';
 import { CONFIG, slotsAt } from './config';
 import { getItemDef, sellValueOf } from './items';
 
@@ -8,9 +9,9 @@ describe('five card draw flow', () => {
   it('deal takes the bet, draw keeps held cards in place, settle pays and gives a ticket', () => {
     const g = new Game(1);
     g.startStage();
-    const start = g.coins;
+    const start = g.coins.toNumber();
     const hand = g.deal(30);
-    expect(g.coins).toBe(start - 30);
+    expect(g.coins.toNumber()).toBe(start - 30);
     expect(hand).toHaveLength(5);
     const held = [hand[0].id, hand[2].id];
     const replaced = g.draw(held);
@@ -18,7 +19,7 @@ describe('five card draw flow', () => {
     expect(g.hand[0].id).toBe(hand[0].id);
     expect(g.hand[2].id).toBe(hand[2].id);
     const { result, tickets } = g.settle();
-    expect(g.coins).toBe(start - 30 + result.total);
+    expect(g.coins.toNumber()).toBe(start - 30 + result.total.toNumber());
     expect(tickets).toBe(CONFIG.ticketsPerGame);
     expect(g.gamesLeft).toBe(CONFIG.gamesPerStage - 1);
   });
@@ -26,7 +27,7 @@ describe('five card draw flow', () => {
   it('cannot bet more than owned', () => {
     const g = new Game(2);
     g.startStage();
-    expect(g.canDeal(g.coins + 1)).toBe(false);
+    expect(g.canDeal(g.coins.add(1))).toBe(false);
     expect(g.canDeal(g.coins)).toBe(true);
   });
 
@@ -37,7 +38,7 @@ describe('five card draw flow', () => {
     expect(g.isOver).toBe(true);
     const h = new Game(4);
     h.startStage();
-    h.coins = 0;
+    h.coins = Big.ZERO;
     expect(h.isOver).toBe(true);
   });
 
@@ -97,7 +98,7 @@ describe('consumables and save', () => {
     g.handMul.FLUSH = 1.21;
     const copy = Game.fromJSON(JSON.parse(JSON.stringify(g.toJSON())));
     expect(copy.hand).toEqual(g.hand);
-    expect(copy.coins).toBe(g.coins);
+    expect(copy.coins.eq(g.coins)).toBe(true);
     expect(copy.payFor('FLUSH')).toBeCloseTo(g.payFor('FLUSH'));
     // 同じ乱数状態 → 同じドロー結果 (リロードで引き直しはできない)
     expect(copy.draw([]).map((r) => r.card.id)).toEqual(g.draw([]).map((r) => r.card.id));
@@ -163,14 +164,14 @@ describe('item boosts on one pair, fever only from two pair', () => {
     const g = setup();
     const r = computeScore(g, [C('a', 5, 'H'), C('b', 5, 'S'), C('c', 9, 'D'), C('d', 12, 'C'), C('e', 2, 'H')] as never, 100);
     // 1×3 (handMul) ×2 (♥強化) ×1.5 (goldenX) +1 (pairPro) ×2 (次ゲーム) = 20 → 2000
-    expect(r.total).toBe(2000);
+    expect(r.total.toNumber()).toBe(2000);
     expect(r.fever).toBe(1);
     expect(r.newStreak).toBe(6);
   });
   it('two pair receives items, buffs and fever', () => {
     const g = setup();
     const r = computeScore(g, [C('a', 5, 'H'), C('b', 5, 'S'), C('c', 9, 'D'), C('d', 9, 'C'), C('e', 2, 'H')] as never, 100);
-    expect(r.total).toBeGreaterThan(200 * 2);
+    expect(r.total.toNumber()).toBeGreaterThan(200 * 2);
     expect(r.fever).toBeGreaterThan(1);
   });
   it('insurance still refunds a no-pair loss', () => {
@@ -178,7 +179,7 @@ describe('item boosts on one pair, fever only from two pair', () => {
     g.startStage();
     g.items = [{ uid: 1, defId: 'insurance', data: {} } as never];
     const r = computeScore(g, [C('a', 5, 'H'), C('b', 7, 'S'), C('c', 9, 'D'), C('d', 12, 'C'), C('e', 2, 'H')] as never, 100);
-    expect(r.total).toBe(40);
+    expect(r.total.toNumber()).toBe(40);
   });
 });
 
@@ -194,19 +195,19 @@ describe('raise during card selection', () => {
     g.startStage();
     g.deal(20);
     g.hand = NO_PAIR();
-    expect(g.coins).toBe(80);
-    expect(g.setRaise(30)).toBe(10);
-    expect(g.bet).toBe(30);
-    expect(g.coins).toBe(70);
-    expect(g.payBase).toBe(28); // 20 + 10×0.8
+    expect(g.coins.toNumber()).toBe(80);
+    expect(g.setRaise(30).toNumber()).toBe(10);
+    expect(g.bet.toNumber()).toBe(30);
+    expect(g.coins.toNumber()).toBe(70);
+    expect(g.payBase.toNumber()).toBe(28); // 20 + 10×0.8
     g.setRaise(1000);
-    expect(g.bet).toBe(40); // DEAL 時の2倍まで
-    expect(g.coins).toBe(60);
+    expect(g.bet.toNumber()).toBe(40); // DEAL 時の2倍まで
+    expect(g.coins.toNumber()).toBe(60);
     g.setRaise(5);
-    expect(g.bet).toBe(20);
-    expect(g.coins).toBe(80);
+    expect(g.bet.toNumber()).toBe(20);
+    expect(g.coins.toNumber()).toBe(80);
     const back = Game.fromJSON(JSON.parse(JSON.stringify(g.toJSON())));
-    expect(back.dealBet).toBe(20);
+    expect(back.dealBet.toNumber()).toBe(20);
   });
 });
 
@@ -222,9 +223,9 @@ describe('raise fee', () => {
       { id: 'd', rank: 9, suit: 'C' }, { id: 'e', rank: 2, suit: 'H' },
     ] as never;
     const { result } = g.settle();
-    expect(result.bet).toBe(100);
-    expect(result.base).toBe(90);
-    expect(result.total).toBe(Math.floor(90 * 2 * result.fever));
+    expect(result.bet.toNumber()).toBe(100);
+    expect(result.base.toNumber()).toBe(90);
+    expect(result.total.toNumber()).toBe(Math.floor(90 * 2 * result.fever));
   });
 });
 
@@ -238,8 +239,8 @@ describe('raise only on no pair', () => {
       { id: 'd', rank: 12, suit: 'C' }, { id: 'e', rank: 2, suit: 'H' },
     ] as never;
     expect(g.canRaise()).toBe(false);
-    expect(g.setRaise(40)).toBe(0);
-    expect(g.bet).toBe(20);
+    expect(g.setRaise(40).toNumber()).toBe(0);
+    expect(g.bet.toNumber()).toBe(20);
     g.hand = NO_PAIR();
     expect(g.canRaise()).toBe(true);
     g.drawsLeft = 0;
@@ -286,22 +287,51 @@ describe('insurance stacking', () => {
     const refunds: number[] = [];
     for (let n = 1; n <= 7; n++) {
       g.items = Array.from({ length: n }, (_, i) => ({ uid: i + 1, defId: 'insurance', data: {} }));
-      refunds.push(computeScore(g, lose, 1000).total);
+      refunds.push(computeScore(g, lose, 1000).total.toNumber());
     }
     expect(refunds.slice(0, 3)).toEqual([400, 640, 784]);
     expect(refunds[6]).toBe(Math.floor(1000 * (1 - 0.6 ** 7))); // 972
     expect(refunds.every((r) => r < 1000)).toBe(true);
     // 少額ベットでも全額は戻らない
     g.items = Array.from({ length: 20 }, (_, i) => ({ uid: i + 1, defId: 'insurance', data: {} }));
-    expect(computeScore(g, lose, 1).total).toBe(0);
-    expect(computeScore(g, lose, 1000).total).toBeLessThan(1000);
+    expect(computeScore(g, lose, 1).total.toNumber()).toBe(0);
+    expect(computeScore(g, lose, 1000).total.toNumber()).toBeLessThan(1000);
   });
 });
 
 describe('quota curve', () => {
   it('stage 1 is above the starting coins and quotas always grow', async () => {
     const { quotaFor, CONFIG } = await import('./config');
-    expect(quotaFor(1)).toBeGreaterThan(CONFIG.startCoins);
-    for (let s = 1; s < 40; s++) expect(quotaFor(s + 1)).toBeGreaterThan(quotaFor(s));
+    expect(quotaFor(1).toNumber()).toBeGreaterThan(CONFIG.startCoins);
+    for (let s = 1; s < 40; s++) expect(quotaFor(s + 1).gt(quotaFor(s))).toBe(true);
+  });
+});
+
+describe('huge numbers', () => {
+  it('a runaway build (♥100% + heartbeat + 6 perpetual) passes stage 100 without Infinity/NaN and the quota eventually catches up', () => {
+    const g = new Game(7);
+    g.suitBonus.H = 0.75; // ♥ が 100% 配られる
+    g.items = [
+      { uid: 1, defId: 'heartbeat', data: {} },
+      ...Array.from({ length: 6 }, (_, i) => ({ uid: i + 2, defId: 'perpetual', data: {} })),
+    ];
+    g.nextUid = 10;
+    g.startStage();
+    let games = 0;
+    while (!g.isOver && games < 10000) {
+      g.deal(g.coins);
+      g.settle();
+      games++;
+      expect(Number.isFinite(g.coins.log10())).toBe(true);
+      if (g.advanceClearedStages().stages > 0) g.startStage(); // UI と同じく、クリアしたら次のステージへ
+    }
+    expect(g.stage).toBeGreaterThan(100);
+    expect(g.coins.isSmall).toBe(false); // 1e300 超え
+    expect(g.isOver).toBe(true); // ノルマが最後には追いつく
+    // セーブ → ロードしても巨大な数が保たれる
+    const back = Game.fromJSON(JSON.parse(JSON.stringify(g.toJSON())));
+    expect(back.coins.eq(g.coins)).toBe(true);
+    expect(back.stats.bestHandScore.eq(g.stats.bestHandScore)).toBe(true);
+    // seed 7 ではステージ1650 / 4919ゲーム目、ノルマにあと 0.02% 届かず終わる
   });
 });

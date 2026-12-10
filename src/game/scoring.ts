@@ -3,6 +3,7 @@ import { evaluateHand, HANDS, type HandType } from './hands';
 import { SUIT_SYMBOL, type Suit } from './cards';
 import type { Game } from './game';
 import { getItemDef } from './items';
+import { Big } from './big';
 
 /** 演出がどこを光らせるか */
 export type StepSource =
@@ -18,23 +19,23 @@ export interface ScoreStep {
   src: StepSource;
   fx: StepFx;
   label: string;
-  base: number;
+  base: Big;
   mult: number;
 }
 
 export interface ScoreResult {
   type: HandType;
-  bet: number;
+  bet: Big;
   scoring: Card[];
   steps: ScoreStep[];
-  base: number;
+  base: Big;
   mult: number;
   fever: number;
   newStreak: number;
   feverBroken: boolean;
   win: boolean;
   /** 払い戻し総額 (掛け金込み)。負けなら 0 */
-  total: number;
+  total: Big;
 }
 
 /**
@@ -47,8 +48,8 @@ export interface ScoreCtx {
   hand: HandType;
   cards: Card[];
   scoring: Card[];
-  bet: number;
-  readonly base: number;
+  bet: Big;
+  readonly base: Big;
   readonly mult: number;
   addBase(n: number, src: StepSource): void;
   /** 倍率アップが効く役か (ワンペア以上)。false (ノーペア) のとき addMult / xMult は何もしない */
@@ -69,10 +70,11 @@ export function feverApplies(type: HandType): boolean {
 }
 
 /** bet = 実際に賭けた額。payBase = 配当計算に使う額 (レイズ手数料込み、省略時は bet) */
-export function computeScore(game: Game, cards: Card[], bet: number, payBase = bet): ScoreResult {
+export function computeScore(game: Game, cards: Card[], betIn: Big | number, payBaseIn: Big | number = betIn): ScoreResult {
+  const bet = Big.of(betIn);
   const { type, scoring } = evaluateHand(cards);
   const steps: ScoreStep[] = [];
-  let base = payBase;
+  let base = Big.of(payBaseIn);
   // 払い戻し倍率は即時消費アイテムで永続的に強化されている (game.handMul)
   const boostable = isBoostable(type);
   let mult = game.payFor(type);
@@ -89,7 +91,7 @@ export function computeScore(game: Game, cards: Card[], bet: number, payBase = b
     boostable,
     addBase(n, src) {
       if (!n) return;
-      base += n;
+      base = base.add(n);
       steps.push({ src, fx: 'base', label: `+${Math.floor(n)}`, base, mult });
     },
     addMult(n, src) {
@@ -140,8 +142,8 @@ export function computeScore(game: Game, cards: Card[], bet: number, payBase = b
   const feverBroken = !handWin && game.streak > 0;
   const newStreak = handWin ? game.streak + 1 : 0;
   const fever = feverApplies(type) ? 1 + newStreak * game.feverStep : 1;
-  const total = mult > 0 ? Math.floor(base * mult * fever) : 0;
-  const win = total > 0;
+  const total = mult > 0 ? base.mul(mult * fever).floor() : Big.ZERO;
+  const win = total.sign > 0;
   return { type, bet, scoring, steps, base, mult, fever, newStreak, feverBroken, win, total };
 }
 

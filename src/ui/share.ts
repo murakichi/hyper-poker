@@ -1,10 +1,11 @@
+import type { Big } from '../game/big';
 import { fmt } from '../format';
 
 export interface ShareInfo {
   stage: number;
-  coins: number;
+  coins: Big;
   bestHandName: string | null;
-  bestHandScore: number;
+  bestHandScore: Big;
   maxFever: number;
   itemIcons: string[];
   seed: string;

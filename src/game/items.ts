@@ -4,6 +4,8 @@ import type { Game } from './game';
 import type { ScoreCtx } from './scoring';
 import type { Rng } from './rng';
 import { CONFIG } from './config';
+import { Big } from './big';
+import { fmt } from '../format';
 
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'legendary';
 /** stock: スロットに入れて持ち続ける / consume: 購入した瞬間に効果を発揮して消える */
@@ -54,7 +56,7 @@ export interface ItemDef {
   /** カード処理のあと、役全体に1回呼ばれる */
   onScoreHand?(ctx: ScoreCtx, inst: ItemInstance): void;
   /** ステージ開始時。戻り値のコインを獲得 */
-  onStageStart?(game: Game, inst: ItemInstance): number | void;
+  onStageStart?(game: Game, inst: ItemInstance): Big | number | void;
   /** 取得した瞬間に1回 */
   onAcquire?(game: Game, inst: ItemInstance): void;
   /** 売値の上乗せ (育つアイテムなど) */
@@ -156,7 +158,7 @@ const STOCK_ITEMS: Omit<ItemDef, 'kind'>[] = [
   {
     id: 'compound', name: '複利の魔法', icon: '🏦', rarity: 'rare',
     desc: 'ステージ開始時、所持コインの 10% を獲得',
-    onStageStart(game) { return Math.floor(game.coins * 0.1); },
+    onStageStart(game) { return game.coins.mul(0.1).floor(); },
   },
   // ---------- LEGENDARY ----------
   {
@@ -231,9 +233,9 @@ const CONSUMABLES: Omit<ItemDef, 'kind'>[] = [
     id: 'coinBag', name: 'コイン袋', icon: '👛', rarity: 'uncommon', price: 4,
     desc: '所持コイン +15%',
     onUse(game) {
-      const n = Math.floor(game.coins * 0.15);
-      game.coins += n;
-      return `+${n} コイン!`;
+      const n = game.coins.mul(0.15).floor();
+      game.coins = game.coins.add(n);
+      return `+${fmt(n)} コイン!`;
     },
   },
   {

@@ -8,6 +8,7 @@ import type { ScoreResult, StepSource } from '../game/scoring';
 import { feverApplies } from '../game/scoring';
 import { bestDiscard, handProfiles, oddsFor, suitRates, whatIf, type HandProfile } from '../game/odds';
 import { fmt, fmtMult } from '../format';
+import { Big, lerpBig } from '../game/big';
 import { sfx } from '../fx/audio';
 import { center, flash, floatText, pop, settings, shake, tween, vibrate, wait } from '../fx/effects';
 import { Particles } from '../fx/particles';
@@ -23,14 +24,14 @@ const SHORT_NAME: Partial<Record<string, string>> = { ROYAL_FLUSH: 'ロイヤル
 const SAVE_KEY = 'hp.save.v1';
 const BEST_KEY = 'hp.best';
 
-interface BestRecord { stage: number; coins: number; date: string }
+interface BestRecord { stage: number; coins: number | string; date: string }
 
 /** 1, 2, 5, 10, 20, 50 … の「きりのいい」掛け金の段階 */
-function niceStep(v: number, dir: 1 | -1): number {
-  const exp = Math.floor(Math.log10(Math.max(1, v)));
-  const candidates: number[] = [];
-  for (let e = Math.max(0, exp - 1); e <= exp + 1; e++) for (const m of [1, 2, 5]) candidates.push(m * 10 ** e);
-  return dir > 0 ? candidates.find((c) => c > v) ?? v * 2 : [...candidates].reverse().find((c) => c < v) ?? 1;
+function niceStep(v: Big, dir: 1 | -1): Big {
+  const exp = Math.floor(Math.max(0, v.log10()));
+  const candidates: Big[] = [];
+  for (let e = Math.max(0, exp - 1); e <= exp + 1; e++) for (const m of [1, 2, 5]) candidates.push(Big.fromLog10(e).mul(m).floor());
+  return dir > 0 ? candidates.find((c) => c.gt(v)) ?? v.mul(2) : [...candidates].reverse().find((c) => c.lt(v)) ?? Big.ONE;
 }
 
 export class App {
@@ -39,13 +40,13 @@ export class App {
   /** 交換するカード (タップで選択)。選ばなかったカードが手元に残る */
   private marked = new Set<string>();
   private slots: HTMLElement[] = [];
-  private displayedCoins = 0;
+  private displayedCoins: Big = Big.ZERO;
   /** ratio が数値なら「所持コインの◯%」で毎ゲーム自動追従、null なら固定額 */
-  private betMode: { ratio: number | null; value: number } = { ratio: CONFIG.defaultBetRatio, value: 0 };
+  private betMode: { ratio: number | null; value: Big } = { ratio: CONFIG.defaultBetRatio, value: Big.ZERO };
   /** ラストゲームで自動 ALL IN にする前の掛け金設定 (次のステージで元に戻す) */
-  private betBeforeLastGame: { ratio: number | null; value: number } | null = null;
+  private betBeforeLastGame: { ratio: number | null; value: Big } | null = null;
   /** DEAL 時点の掛け金設定。カード選択中の上乗せは次のゲームに持ち越さない */
-  private betModeAtDeal: { ratio: number | null; value: number } | null = null;
+  private betModeAtDeal: { ratio: number | null; value: Big } | null = null;
   private heartTimer = 0;
   private fx: Particles;
 
@@ -195,15 +196,15 @@ export class App {
   // ============================================================
   // 掛け金
   // ============================================================
-  private currentBet(): number {
+  private currentBet(): Big {
     const g = this.game;
     if (g.phase === 'draw') {
       // カード選択中: 手持ち全体 (掛け金 + 残りコイン) を基準に、DEAL 時の額〜上限の範囲
       const { min, max } = g.raiseRange;
-      const want = this.betMode.ratio != null ? (g.bet + g.coins) * this.betMode.ratio : this.betMode.value;
-      return Math.max(min, Math.min(max, Math.floor(want)));
+      const want = this.betMode.ratio != null ? g.bet.add(g.coins).mul(this.betMode.ratio) : this.betMode.value;
+      return Big.max(min, Big.min(max, want.floor()));
     }
-    return this.betMode.ratio != null ? g.clampBet(g.coins * this.betMode.ratio) : g.clampBet(this.betMode.value);
+    return this.betMode.ratio != null ? g.clampBet(g.coins.mul(this.betMode.ratio)) : g.clampBet(this.betMode.value);
   }
 
   /** ベット操作ができる状態か (ベット中、またはカード選択中) */
@@ -219,7 +220,7 @@ export class App {
     const cur = g.phase === 'draw' ? g.bet : this.currentBet();
     const next = g.phase === 'draw' ? niceStep(cur, dir) : g.clampBet(niceStep(cur, dir));
     this.betMode = { ratio: null, value: next };
-    sfx.bet(Math.round(Math.log2(Math.max(1, next))));
+    sfx.bet(Math.round(Math.max(0, next.log10()) * Math.log2(10)));
     pop(this.el.bet, 1.2);
     this.applyRaise();
     this.renderBet();
@@ -227,7 +228,7 @@ export class App {
 
   private setBetRatio(r: number) {
     if (!this.canEditBet()) return;
-    this.betMode = { ratio: r, value: 0 };
+    this.betMode = { ratio: r, value: Big.ZERO };
     if (r >= 1) {
       sfx.xmult(2);
       shake(this.el.app, 4);
@@ -242,13 +243,13 @@ export class App {
     const g = this.game;
     if (g.phase !== 'draw') return;
     const diff = g.setRaise(this.currentBet());
-    if (!diff) return;
-    if (diff > 0) {
+    if (diff.isZero) return;
+    if (diff.sign > 0) {
       const from = center(this.el.coinIco);
       const to = center(this.el.base);
-      this.fx.homingCoins(from.x, from.y, to.x, to.y, Math.min(20, 3 + Math.round(Math.log2(diff + 1))), () => sfx.coinLand(Math.random() * 6));
+      this.fx.homingCoins(from.x, from.y, to.x, to.y, Math.min(20, 3 + Math.round(Math.max(0, diff.log10()) * Math.log2(10))), () => sfx.coinLand(Math.random() * 6));
       floatText(to.x, to.y - 30, `RAISE +${fmt(diff)}`, 'fx-mult');
-      if (g.bet >= g.raiseRange.max) floatText(to.x, to.y + 10, g.bet >= g.dealBet * CONFIG.raiseMaxMul ? 'MAX ×2' : 'ALL IN', 'fx-break');
+      if (g.bet.gte(g.raiseRange.max)) floatText(to.x, to.y + 10, g.bet.gte(g.dealBet.mul(CONFIG.raiseMaxMul)) ? 'MAX ×2' : 'ALL IN', 'fx-break');
     }
     this.setFormula(g.payBase, null);
     this.renderRaiseNote();
@@ -265,7 +266,7 @@ export class App {
     this.el.betPanel.querySelectorAll<HTMLElement>('[data-ratio]').forEach((b) =>
       b.classList.toggle('on', this.betMode.ratio === Number(b.dataset.ratio)),
     );
-    const allIn = g.phase === 'draw' ? g.coins < 1 : bet >= Math.floor(g.coins);
+    const allIn = g.phase === 'draw' ? g.coins.lt(1) : bet.gte(g.coins.floor());
     this.el.betPanel.classList.toggle('all-in', allIn);
     this.el.betPanel.classList.toggle('raising', g.phase === 'draw');
     if (g.phase === 'bet') this.setFormula(bet, null);
@@ -332,7 +333,7 @@ export class App {
     this.syncHeartbeat();
     this.clearMarks();
     this.slots.forEach((s) => (s.innerHTML = ''));
-    this.betMode = { ratio: CONFIG.defaultBetRatio, value: 0 };
+    this.betMode = { ratio: CONFIG.defaultBetRatio, value: Big.ZERO };
     this.betBeforeLastGame = null;
     (window as unknown as { __hp: unknown }).__hp = { app: this, game: this.game };
   }
@@ -404,7 +405,7 @@ export class App {
     const lastGame = this.game.gamesLeft === 1;
     if (lastGame && !this.betBeforeLastGame) {
       this.betBeforeLastGame = this.betMode;
-      this.betMode = { ratio: 1, value: 0 };
+      this.betMode = { ratio: 1, value: Big.ZERO };
     } else if (!lastGame && this.betBeforeLastGame) {
       this.betMode = this.betBeforeLastGame;
       this.betBeforeLastGame = null;
@@ -436,11 +437,11 @@ export class App {
     allInBtn.textContent = g.phase === 'draw' ? 'MAX' : 'ALL IN';
     if (g.phase === 'draw' && editable) {
       const { min, max } = g.raiseRange;
-      e.betPanel.querySelector<HTMLButtonElement>('#bet-down')!.disabled = g.bet <= min;
-      e.betPanel.querySelector<HTMLButtonElement>('#bet-up')!.disabled = g.bet >= max;
+      e.betPanel.querySelector<HTMLButtonElement>('#bet-down')!.disabled = g.bet.lte(min);
+      e.betPanel.querySelector<HTMLButtonElement>('#bet-up')!.disabled = g.bet.gte(max);
       e.betPanel.querySelectorAll<HTMLButtonElement>('[data-ratio]').forEach((b) => {
-        const target = Math.min(max, Math.floor((g.bet + g.coins) * Number(b.dataset.ratio)));
-        b.disabled = target <= min && Number(b.dataset.ratio) < 1;
+        const target = Big.min(max, g.bet.add(g.coins).mul(Number(b.dataset.ratio)).floor());
+        b.disabled = target.lte(min) && Number(b.dataset.ratio) < 1;
       });
     }
     if (bet) {
@@ -466,8 +467,8 @@ export class App {
     if (!g.canDeal(bet)) return sfx.deny();
     this.busy = true;
     this.updateControls();
-    const allIn = bet >= Math.floor(g.coins);
-    const last = g.gamesLeft === 1 && g.coins < g.quota;
+    const allIn = bet.gte(g.coins.floor());
+    const last = g.gamesLeft === 1 && g.coins.lt(g.quota);
     this.betModeAtDeal = { ...this.betMode };
     await this.clearTable();
     g.deal(bet);
@@ -476,7 +477,7 @@ export class App {
     // 掛け金がコインカウンターから BET 枠へ
     const from = center(this.el.coinIco);
     const to = center(this.el.base);
-    this.fx.homingCoins(from.x, from.y, to.x, to.y, Math.min(30, 5 + Math.round(Math.log2(bet + 1) * 2)), () => sfx.coinLand(Math.random() * 6));
+    this.fx.homingCoins(from.x, from.y, to.x, to.y, Math.min(30, 5 + Math.round(Math.max(0, bet.log10()) * Math.log2(10) * 2)), () => sfx.coinLand(Math.random() * 6));
     this.setFormula(bet, null);
     pop(this.el.base, 1.3);
     void this.countCoins(g.coins, 350);
@@ -578,15 +579,15 @@ export class App {
     const g = this.game;
     this.toggleOdds(false);
     this.clearMarks();
-    const clutch = g.gamesLeft === 1 && g.coins + g.bet < g.quota;
+    const clutch = g.gamesLeft === 1 && g.coins.add(g.bet).lt(g.quota);
     const { result, tickets } = g.settle();
     this.save();
     await this.animateScore(result);
-    if (clutch && g.coins >= g.quota) await this.clutchBanner();
+    if (clutch && g.coins.gte(g.quota)) await this.clutchBanner();
     else if (clutch) await this.lastGameFail();
     await this.ticketGain(tickets);
     if (!(await this.resolveClears()) && g.isOver) return this.gameOver();
-    if (g.gamesLeft === 1 && g.coins < g.quota) {
+    if (g.gamesLeft === 1 && g.coins.lt(g.quota)) {
       this.renderHUD();
       await this.lastGameWarning();
     }
@@ -759,10 +760,10 @@ export class App {
 
   private tierFor(r: ScoreResult): number {
     const g = this.game;
-    const odds = r.total / Math.max(1, r.bet);
+    const odds = r.total.ratio(Big.max(1, r.bet));
     if (odds < 1.01) return 0;
-    const before = g.coins - r.total;
-    const ratio = r.total / Math.max(1, g.quota - before);
+    const before = g.coins.sub(r.total);
+    const ratio = r.total.ratio(Big.max(1, g.quota.sub(before)));
     const byNeed = ratio < 0.15 ? 0 : ratio < 0.35 ? 1 : ratio < 0.7 ? 2 : ratio < 1.5 ? 3 : ratio < 4 ? 4 : 5;
     const byOdds = odds < 2 ? 0 : odds < 4 ? 1 : odds < 8 ? 2 : odds < 25 ? 3 : odds < 100 ? 4 : 5;
     return Math.min(5, Math.max(byNeed, byOdds));
@@ -771,7 +772,7 @@ export class App {
   private async slamTotal(r: ScoreResult) {
     const tier = this.tierFor(r);
     const s = this.el.slam;
-    const odds = r.total / Math.max(1, r.bet);
+    const odds = r.total.ratio(Big.max(1, r.bet));
     s.innerHTML = `<div class="slam-num">+${fmt(r.total)}</div><div class="slam-odds">BET ×${fmtMult(Math.floor(odds * 100) / 100)}</div>${TIER_WORDS[tier] ? `<div class="slam-word">${TIER_WORDS[tier]}</div>` : ''}`;
     s.className = `slam show tier-${tier}`;
     sfx.slam(tier);
@@ -838,15 +839,15 @@ export class App {
     return [p.x, p.y];
   }
 
-  private async countCoins(to: number, ms: number) {
+  private async countCoins(to: Big, ms: number) {
     const from = this.displayedCoins;
     let lastTick = 0;
     let n = 0;
     this.el.coins.classList.add('counting');
-    await tween(from, to, ms, (v) => {
-      this.setCoins(v);
+    await tween(0, 1, ms, (t) => {
+      this.setCoins(lerpBig(from, to, t));
       const now = performance.now();
-      if (now - lastTick > 45 && to > from) {
+      if (now - lastTick > 45 && to.gt(from)) {
         lastTick = now;
         sfx.tick(n++);
       }
@@ -868,7 +869,7 @@ export class App {
   // ============================================================
   /** ノルマ突破を処理。クリアがあれば演出→チケット→ショップ→次ステージまで行い true */
   private async resolveClears(): Promise<boolean> {
-    if (this.game.coins < this.game.quota) return false;
+    if (this.game.coins.lt(this.game.quota)) return false;
     const r = this.game.advanceClearedStages();
     if (r.stages === 0) return false;
     this.save();
@@ -896,7 +897,7 @@ export class App {
         this.fx.homingCoins(p.x, p.y, ...this.coinTarget(), 14, () => sfx.coinLand(Math.random() * 10));
         sfx.chip(4);
       }
-      await this.countCoins(this.displayedCoins + gain.coins, 600);
+      await this.countCoins(this.displayedCoins.add(gain.coins), 600);
     }
     this.setCoins(g.coins);
     if (gains.length) await this.resolveClears();
@@ -906,7 +907,7 @@ export class App {
     const g = this.game;
     const b = document.createElement('div');
     b.className = 'stage-intro';
-    b.innerHTML = `<div class="si-stage">STAGE ${g.stage}</div><div class="si-quota">ノルマ 🪙 ${fmt(g.quota)}</div><div class="si-goal">あと ${fmt(Math.max(0, g.quota - g.coins))} を <b>${g.gamesLeft}ゲーム</b> 以内に!</div>`;
+    b.innerHTML = `<div class="si-stage">STAGE ${g.stage}</div><div class="si-quota">ノルマ 🪙 ${fmt(g.quota)}</div><div class="si-goal">あと ${fmt(Big.max(0, g.quota.sub(g.coins)))} を <b>${g.gamesLeft}ゲーム</b> 以内に!</div>`;
     this.el.overlay.appendChild(b);
     sfx.handReveal(Math.min(9, g.stage));
     await wait(1200);
@@ -987,7 +988,7 @@ export class App {
       <div class="lb-bar top"></div><div class="lb-bar bottom"></div>
       <div class="lb-tape">⚠ WARNING ⚠ WARNING ⚠ WARNING ⚠ WARNING ⚠ WARNING ⚠</div>
       <div class="lb-main" data-text="LAST GAME">LAST GAME</div>
-      <div class="lb-sub">あと 🪙 <b>${fmt(g.quota - g.coins)}</b></div>
+      <div class="lb-sub">あと 🪙 <b>${fmt(g.quota.sub(g.coins))}</b></div>
       <div class="lb-note">外せば GAME OVER</div>`;
     this.el.overlay.appendChild(b);
     sfx.siren();
@@ -1492,10 +1493,10 @@ export class App {
     document.body.classList.add('dead');
     await wait(1400);
     const prev = this.loadBest();
-    const newRecord = !prev || g.stage > prev.stage || (g.stage === prev.stage && g.coins > prev.coins);
+    const newRecord = !prev || g.stage > prev.stage || (g.stage === prev.stage && g.coins.gt(Big.parse(prev.coins)));
     if (newRecord) {
       try {
-        localStorage.setItem(BEST_KEY, JSON.stringify({ stage: g.stage, coins: g.coins, date: new Date().toISOString() }));
+        localStorage.setItem(BEST_KEY, JSON.stringify({ stage: g.stage, coins: g.coins.toJSON(), date: new Date().toISOString() }));
       } catch { /* 保存できない環境 */ }
     }
     const s = g.stats;
@@ -1604,21 +1605,21 @@ export class App {
     const heat = g.streak >= 10 ? 3 : g.streak >= 6 ? 2 : g.streak >= 3 ? 1 : 0;
     this.el.feverBox.dataset.heat = String(heat);
     document.body.dataset.heat = String(heat);
-    document.body.classList.toggle('last-game', g.gamesLeft === 1 && g.coins + (g.phase === 'draw' ? g.bet : 0) < g.quota);
+    document.body.classList.toggle('last-game', g.gamesLeft === 1 && g.coins.add(g.phase === 'draw' ? g.bet : 0).lt(g.quota));
     this.syncHeartbeat();
     this.setCoins(this.displayedCoins);
   }
 
-  private setCoins(v: number) {
+  private setCoins(v: Big) {
     const g = this.game;
     this.displayedCoins = v;
     this.el.coins.textContent = fmt(v);
-    const ratio = Math.max(0, Math.min(1, v / Math.max(1, g.quota)));
+    const ratio = Math.max(0, Math.min(1, v.ratio(Big.max(1, g.quota))));
     this.el.quotaFill.style.width = `${ratio * 100}%`;
-    this.el.quotaBar.classList.toggle('full', v >= g.quota);
-    this.el.quotaBar.classList.toggle('near', ratio >= 0.75 && v < g.quota);
-    const rest = g.quota - v;
-    this.el.quotaRest.textContent = rest > 0 ? `あと ${fmt(rest)}` : 'CLEAR!';
+    this.el.quotaBar.classList.toggle('full', v.gte(g.quota));
+    this.el.quotaBar.classList.toggle('near', ratio >= 0.75 && v.lt(g.quota));
+    const rest = g.quota.sub(v);
+    this.el.quotaRest.textContent = rest.sign > 0 ? `あと ${fmt(rest)}` : 'CLEAR!';
   }
 
   /** レイズ中は BET 枠の下に「上乗せ分 ×0.8」の注記を出す */
@@ -1626,7 +1627,7 @@ export class App {
     const g = this.game;
     const r = g.raised;
     let note = this.el.base.parentElement!.querySelector<HTMLElement>('.raise-note');
-    if (!r) return note?.remove();
+    if (r.isZero) return note?.remove();
     if (!note) {
       note = document.createElement('div');
       note.className = 'raise-note';
@@ -1635,7 +1636,7 @@ export class App {
     note.textContent = `${fmt(g.dealBet)} + レイズ${fmt(r)}×${CONFIG.raisePayRatio}`;
   }
 
-  private setFormula(base: number, mult: number | null) {
+  private setFormula(base: Big, mult: number | null) {
     this.el.base.textContent = fmt(base);
     this.el.mult.textContent = mult == null ? '?' : fmtMult(Math.round(mult * 100) / 100);
   }

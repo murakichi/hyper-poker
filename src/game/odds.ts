@@ -31,7 +31,7 @@ function scorer(game: Game) {
   const shadow = Object.create(game) as Game;
   return (cards: Card[]): number => {
     shadow.items = game.items.map((i) => ({ ...i, data: { ...i.data } }));
-    return computeScore(shadow, cards, PROBE_BET).total / PROBE_BET;
+    return computeScore(shadow, cards, PROBE_BET).total.ratio(PROBE_BET);
   };
 }
 
@@ -214,7 +214,7 @@ export function handProfiles(game: Game, opts: { perType?: number; deals?: numbe
     for (let i = 0; i < perType; i++) {
       shadow.items = game.items.map((it) => ({ ...it, data: { ...it.data } }));
       const r = computeScore(shadow, randomHandOf(type, rng), PROBE_BET);
-      const x = r.total / PROBE_BET;
+      const x = r.total.ratio(PROBE_BET);
       sum += x;
       min = Math.min(min, x);
       max = Math.max(max, x);
@@ -237,7 +237,7 @@ export function whatIf(game: Game, apply: (shadow: Game) => void, opts?: { perTy
   shadow.suitMul = { ...game.suitMul };
   shadow.suitBonus = { ...game.suitBonus };
   shadow.playCounts = { ...game.playCounts };
-  for (const k of ['coins', 'tickets', 'gamesLeft', 'streak', 'nextPayMul', 'nextUid'] as const) (shadow as unknown as Record<string, number>)[k] = game[k];
+  for (const k of ['coins', 'tickets', 'gamesLeft', 'streak', 'nextPayMul', 'nextUid'] as const) (shadow as unknown as Record<string, unknown>)[k] = game[k];
   apply(shadow);
   return { profiles: handProfiles(shadow, opts), rates: suitRates(shadow), mods: shadow.modifiers };
 }

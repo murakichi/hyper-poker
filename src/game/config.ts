@@ -1,3 +1,5 @@
+import { Big } from './big';
+
 /** バランス調整用の定数はすべてここに集約 */
 export const CONFIG = {
   /** 初期所持コイン */
@@ -50,13 +52,15 @@ export const CONFIG = {
   rarityWeights: { common: 55, uncommon: 28, rare: 13, legendary: 4 },
 } as const;
 
-/** ステージ n をクリアするのに必要な所持コイン */
-export function quotaFor(stage: number): number {
+/** ステージ n をクリアするのに必要な所持コイン (ステージ100付近で 1e308 を超えるので Big) */
+export function quotaFor(stage: number): Big {
   const n = stage - 1;
   // base × Π_{i=0}^{n-1} (growth × accel^i) = base × growth^n × accel^(n(n-1)/2)
   const logQ = Math.log(CONFIG.quotaBase) + n * Math.log(CONFIG.quotaGrowth) + ((n * (n - 1)) / 2) * Math.log(CONFIG.quotaAccel);
   const ease = CONFIG.quotaEarlyEase[n] ?? 1;
-  return Math.round(Math.exp(logQ) * ease);
+  const log10 = (logQ + Math.log(ease)) / Math.LN10;
+  if (log10 < 15) return Big.of(Math.round(10 ** log10));
+  return Big.fromLog10(log10).floor();
 }
 
 export function slotsAt(stage: number): number {

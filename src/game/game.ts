@@ -3,15 +3,16 @@ import { CONFIG, quotaFor, slotsAt } from './config';
 import { evaluateHand, HAND_TYPES, HANDS, type HandType } from './hands';
 import { getItemDef, priceOf, rollItemChoices, sellValueOf, type ItemDef, type ItemInstance, type Modifiers } from './items';
 import { Rng } from './rng';
+import { Big, type BigLike } from './big';
 import { computeScore, type ScoreResult } from './scoring';
 
 export interface RunStats {
-  bestHandScore: number;
+  bestHandScore: Big;
   bestHandType: HandType | null;
   maxStreak: number;
   gamesPlayed: number;
   maxFever: number;
-  maxBet: number;
+  maxBet: Big;
 }
 
 export type Phase = 'bet' | 'draw';
@@ -32,14 +33,14 @@ export class Game {
   readonly seed: number;
   readonly rng: Rng;
   stage = 1;
-  coins: number = CONFIG.startCoins;
+  coins: Big = Big.of(CONFIG.startCoins);
   tickets = 0;
   gamesLeft = 0;
   drawsLeft = 0;
   phase: Phase = 'bet';
-  bet = 0;
+  bet: Big = Big.ZERO;
   /** DEAL 時の掛け金。カード選択中の上乗せはこれ未満には下げられない */
-  dealBet = 0;
+  dealBet: Big = Big.ZERO;
   deck: Card[] = [];
   hand: Card[] = [];
   items: ItemInstance[] = [];
@@ -58,7 +59,7 @@ export class Game {
   suitMul = Object.fromEntries(SUITS.map((x) => [x, 1])) as Record<Suit, number>;
   playCounts = Object.fromEntries(HAND_TYPES.map((t) => [t, 0])) as Record<HandType, number>;
   streak = 0;
-  stats: RunStats = { bestHandScore: 0, bestHandType: null, maxStreak: 0, gamesPlayed: 0, maxFever: 1, maxBet: 0 };
+  stats: RunStats = { bestHandScore: Big.ZERO, bestHandType: null, maxStreak: 0, gamesPlayed: 0, maxFever: 1, maxBet: Big.ZERO };
   messages: string[] = [];
   nextUid = 1;
 
@@ -67,8 +68,8 @@ export class Game {
     this.rng = new Rng(seed);
   }
 
-  get quota(): number { return quotaFor(this.stage); }
-  get prevQuota(): number { return this.stage === 1 ? 0 : quotaFor(this.stage - 1); }
+  get quota(): Big { return quotaFor(this.stage); }
+  get prevQuota(): Big { return this.stage === 1 ? Big.ZERO : quotaFor(this.stage - 1); }
   get itemSlots(): number { return slotsAt(this.stage); }
   get slotsFull(): boolean { return this.items.length >= this.itemSlots; }
 
@@ -92,16 +93,17 @@ export class Game {
   payFor(type: HandType): number { return HANDS[type].pay * this.handMul[type]; }
 
   /** ステージ開始。アイテム由来のコイン獲得を返す */
-  startStage(): { uid: number; coins: number }[] {
+  startStage(): { uid: number; coins: Big }[] {
     this.gamesLeft = this.modifiers.games;
     this.phase = 'bet';
     this.hand = [];
     this.restock();
-    const gains: { uid: number; coins: number }[] = [];
+    const gains: { uid: number; coins: Big }[] = [];
     for (const inst of this.items) {
-      const c = getItemDef(inst.defId).onStageStart?.(this, inst);
-      if (c && c > 0) {
-        this.coins += c;
+      const r = getItemDef(inst.defId).onStageStart?.(this, inst);
+      const c = r == null ? Big.ZERO : Big.of(r);
+      if (c.sign > 0) {
+        this.coins = this.coins.add(c);
         gains.push({ uid: inst.uid, coins: c });
       }
     }
@@ -109,22 +111,23 @@ export class Game {
   }
 
   // ---------------- 1ゲームの流れ ----------------
-  clampBet(v: number): number {
-    return Math.max(CONFIG.minBet, Math.min(Math.floor(this.coins), Math.floor(v)));
+  clampBet(v: BigLike): Big {
+    return Big.max(CONFIG.minBet, Big.min(this.coins.floor(), Big.of(v).floor()));
   }
 
-  canDeal(bet: number): boolean {
-    return this.phase === 'bet' && this.gamesLeft > 0 && bet >= CONFIG.minBet && bet <= this.coins;
+  canDeal(bet: BigLike): boolean {
+    const b = Big.of(bet);
+    return this.phase === 'bet' && this.gamesLeft > 0 && b.gte(CONFIG.minBet) && b.lte(this.coins);
   }
 
   /** 掛け金を払って5枚配る */
-  deal(bet: number): Card[] {
-    if (!this.canDeal(bet)) throw new Error('cannot deal');
-    bet = Math.floor(bet);
-    this.coins -= bet;
+  deal(betIn: BigLike): Card[] {
+    if (!this.canDeal(betIn)) throw new Error('cannot deal');
+    const bet = Big.of(betIn).floor();
+    this.coins = this.coins.sub(bet);
     this.bet = bet;
     this.dealBet = bet;
-    this.stats.maxBet = Math.max(this.stats.maxBet, bet);
+    this.stats.maxBet = Big.max(this.stats.maxBet, bet);
     this.deck = this.rng.shuffle(createDeck());
     this.hand = Array.from({ length: CONFIG.handSize }, () => this.drawOne());
     this.drawsLeft = this.modifiers.draws;
@@ -133,34 +136,34 @@ export class Game {
   }
 
   /** カード選択中に変更できる掛け金の範囲 (DEAL 時の額 〜 その2倍、ただし手持ちまで) */
-  get raiseRange(): { min: number; max: number } {
-    const cap = Math.floor(this.dealBet * CONFIG.raiseMaxMul);
-    return { min: this.dealBet, max: Math.min(cap, this.bet + Math.floor(this.coins)) };
+  get raiseRange(): { min: Big; max: Big } {
+    const cap = this.dealBet.mul(CONFIG.raiseMaxMul).floor();
+    return { min: this.dealBet, max: Big.min(cap, this.bet.add(this.coins.floor())) };
   }
   /** レイズできるのは「今の手札がノーペア」かつ「まだ交換が残っている」ときだけ */
   canRaise(): boolean {
     return (
       this.phase === 'draw' && this.drawsLeft > 0 && evaluateHand(this.hand).type === 'HIGH_CARD' &&
-      this.raiseRange.max > this.raiseRange.min
+      this.raiseRange.max.gt(this.raiseRange.min)
     );
   }
   /** 上乗せした額 */
-  get raised(): number {
-    return this.phase === 'draw' ? Math.max(0, this.bet - this.dealBet) : 0;
+  get raised(): Big {
+    return this.phase === 'draw' ? Big.max(0, this.bet.sub(this.dealBet)) : Big.ZERO;
   }
   /** 配当計算に使う額: DEAL 時の額 + 上乗せ分 × レイズ手数料 */
-  get payBase(): number {
-    return Math.floor(this.dealBet + Math.max(0, this.bet - this.dealBet) * CONFIG.raisePayRatio);
+  get payBase(): Big {
+    return this.dealBet.add(Big.max(0, this.bet.sub(this.dealBet)).mul(CONFIG.raisePayRatio)).floor();
   }
   /** カード選択中の掛け金変更 (上乗せのみ。DEAL 時の額までは戻せる)。実際の差額を返す */
-  setRaise(newBet: number): number {
-    if (!this.canRaise()) return 0;
+  setRaise(newBet: BigLike): Big {
+    if (!this.canRaise()) return Big.ZERO;
     const { min, max } = this.raiseRange;
-    const b = Math.max(min, Math.min(max, Math.floor(newBet)));
-    const diff = b - this.bet;
-    this.coins -= diff;
+    const b = Big.max(min, Big.min(max, Big.of(newBet).floor()));
+    const diff = b.sub(this.bet);
+    this.coins = this.coins.sub(diff);
     this.bet = b;
-    this.stats.maxBet = Math.max(this.stats.maxBet, b);
+    this.stats.maxBet = Big.max(this.stats.maxBet, b);
     return diff;
   }
 
@@ -208,7 +211,7 @@ export class Game {
     if (this.phase !== 'draw') throw new Error('not in draw phase');
     const result = computeScore(this, this.hand, this.bet, this.payBase);
     this.nextPayMul = 1;
-    this.coins += result.total;
+    this.coins = this.coins.add(result.total);
     this.streak = result.newStreak;
     this.gamesLeft--;
     this.phase = 'bet';
@@ -219,7 +222,7 @@ export class Game {
     s.gamesPlayed++;
     s.maxStreak = Math.max(s.maxStreak, this.streak);
     s.maxFever = Math.max(s.maxFever, result.fever);
-    if (result.total > s.bestHandScore) {
+    if (result.total.gt(s.bestHandScore)) {
       s.bestHandScore = result.total;
       s.bestHandType = result.type;
     }
@@ -230,8 +233,8 @@ export class Game {
   advanceClearedStages(): ClearResult {
     const slotsBefore = this.itemSlots;
     let stages = 0;
-    // quota が Infinity になる (≒ステージ1500超) まで。コインが Infinity に達しても無限ループしない
-    while (this.coins >= this.quota && Number.isFinite(this.quota)) {
+    // Big なのでコインもノルマも Infinity にならない。ノルマは超指数的に伸びるので必ず止まる
+    while (this.coins.gte(this.quota)) {
       this.stage++;
       stages++;
     }
@@ -241,10 +244,10 @@ export class Game {
     return { stages, clearTickets, unusedTickets, slotsGained: this.itemSlots - slotsBefore };
   }
 
-  get bankrupt(): boolean { return this.coins < CONFIG.minBet; }
+  get bankrupt(): boolean { return this.coins.lt(CONFIG.minBet); }
 
   get isOver(): boolean {
-    return this.phase === 'bet' && this.coins < this.quota && (this.gamesLeft <= 0 || this.bankrupt);
+    return this.phase === 'bet' && this.coins.lt(this.quota) && (this.gamesLeft <= 0 || this.bankrupt);
   }
 
   // ---------------- ショップ ----------------
@@ -342,13 +345,14 @@ export class Game {
       v: SAVE_VERSION,
       seed: this.seed,
       rng: this.rng.state,
-      stage: this.stage, coins: this.coins, tickets: this.tickets,
-      gamesLeft: this.gamesLeft, drawsLeft: this.drawsLeft, phase: this.phase, bet: this.bet, dealBet: this.dealBet,
+      stage: this.stage, coins: this.coins.toJSON(), tickets: this.tickets,
+      gamesLeft: this.gamesLeft, drawsLeft: this.drawsLeft, phase: this.phase, bet: this.bet.toJSON(), dealBet: this.dealBet.toJSON(),
       deck: this.deck, hand: this.hand, items: this.items,
       shop: this.shop.map((d) => d?.id ?? null),
       shopConsumables: this.shopConsumables.map((d) => d?.id ?? null),
       handMul: this.handMul, suitMul: this.suitMul, suitBonus: this.suitBonus, nextPayMul: this.nextPayMul, playCounts: this.playCounts,
-      streak: this.streak, stats: this.stats, nextUid: this.nextUid,
+      streak: this.streak, stats: { ...this.stats, bestHandScore: this.stats.bestHandScore.toJSON(), maxBet: this.stats.maxBet.toJSON() },
+      nextUid: this.nextUid,
     };
   }
 
@@ -357,11 +361,14 @@ export class Game {
     const g = new Game(d.seed);
     g.rng.state = d.rng;
     Object.assign(g, {
-      stage: d.stage, coins: d.coins, tickets: d.tickets, gamesLeft: d.gamesLeft, drawsLeft: d.drawsLeft,
-      phase: d.phase, bet: d.bet, dealBet: d.dealBet ?? d.bet, deck: d.deck, hand: d.hand, items: d.items,
+      stage: d.stage, coins: Big.parse(d.coins), tickets: d.tickets, gamesLeft: d.gamesLeft, drawsLeft: d.drawsLeft,
+      phase: d.phase, bet: Big.parse(d.bet), dealBet: Big.parse(d.dealBet ?? d.bet), deck: d.deck, hand: d.hand, items: d.items,
       handMul: { ...g.handMul, ...d.handMul }, suitMul: { ...g.suitMul, ...d.suitMul },
       suitBonus: { ...g.suitBonus, ...(d.suitBonus ?? {}) }, nextPayMul: d.nextPayMul ?? 1,
-      playCounts: { ...g.playCounts, ...d.playCounts }, streak: d.streak, stats: { ...g.stats, ...d.stats },
+      playCounts: { ...g.playCounts, ...d.playCounts }, streak: d.streak, stats: {
+        ...g.stats, ...d.stats,
+        bestHandScore: Big.parse(d.stats?.bestHandScore ?? 0), maxBet: Big.parse(d.stats?.maxBet ?? 0),
+      },
       shopFresh: false,
     });
     g.nextUid = d.nextUid;
@@ -379,13 +386,14 @@ export interface SaveData {
   seed: number;
   rng: number;
   stage: number;
-  coins: number;
+  /** 巨大な数は "仮数:指数" の文字列 (古いセーブは number) */
+  coins: SavedNum;
   tickets: number;
   gamesLeft: number;
   drawsLeft: number;
   phase: Phase;
-  bet: number;
-  dealBet?: number;
+  bet: SavedNum;
+  dealBet?: SavedNum;
   deck: Card[];
   hand: Card[];
   items: ItemInstance[];
@@ -397,9 +405,11 @@ export interface SaveData {
   nextPayMul?: number;
   playCounts: Record<HandType, number>;
   streak: number;
-  stats: RunStats;
+  stats: Omit<RunStats, 'bestHandScore' | 'maxBet'> & { bestHandScore: SavedNum; maxBet: SavedNum };
   nextUid: number;
 }
+
+export type SavedNum = number | string;
 
 /** 削除されたアイテムIDを含む古いセーブでも落ちないように */
 function ITEM_LOOKUP(id: string): ItemDef | null {
